@@ -319,7 +319,7 @@ func TestClickAsHuman(t *testing.T) {
 
 func TestAsHumanByDefault(t *testing.T) {
 	f, a, d := humanDesk(false, true)
-	a.bounds = Rect{X: 400, Y: 300, Width: 200, Height: 40}
+	a.bounds = Rect{X: 400, Y: 100, Width: 200, Height: 40}
 	cs := connect(t, d)
 	if !strings.Contains(cs.InitializeResult().Instructions, "-as-human") {
 		t.Error("the instructions do not say the server acts as a person")
@@ -337,7 +337,7 @@ func TestAsHumanByDefault(t *testing.T) {
 	motion, rest := moves(f.events)
 	var x, y int
 	_, _ = fmtSscan(motion[len(motion)-1], &x, &y)
-	if !strings.Contains(got, "with the pointer") || len(motion) < 10 || x < 440 || x >= 560 || y < 308 || y >= 332 ||
+	if !strings.Contains(got, "with the pointer") || len(motion) < 10 || x < 440 || x >= 560 || y < 108 || y >= 132 ||
 		!reflect.DeepEqual(rest, []string{"press left", "release left"}) {
 		t.Errorf("click_element = %q, ending %q then %q", got, motion[len(motion)-1], rest)
 	}

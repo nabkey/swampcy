@@ -36,7 +36,7 @@ type Compositor interface {
 // Accessibility is the part of AT-SPI the tools use.
 type Accessibility interface {
 	Tree(ctx context.Context, w Window, g Geometry, opts TreeOptions) (string, error)
-	Find(ctx context.Context, ws []Window, g Geometry, q Query, opts TreeOptions) (string, int, error)
+	Find(ctx context.Context, ws []Window, g Geometry, q Query, opts TreeOptions) (Found, error)
 	Activate(ctx context.Context, ref, action string) (string, error)
 	Bounds(ctx context.Context, ref string, tree *Node) (Rect, error)
 	SetText(ctx context.Context, ref, text string) error
@@ -1535,11 +1535,15 @@ func (d *Desktop) findElements(ctx context.Context, in findArgs) (*mcp.CallToolR
 	if d.A11y == nil {
 		return nil, errNoA11y
 	}
-	out, _, err := d.find(ctx, in)
+	nodes := findNodes
+	if in.All {
+		nodes = findNodesAll
+	}
+	out, err := d.find(ctx, in, nodes)
 	if err != nil {
 		return nil, err
 	}
-	return text("%s", out), nil
+	return text("%s", out.Text), nil
 }
 
 // findNodes bounds a search: a long web page has thousands of elements.
@@ -1548,32 +1552,29 @@ const (
 	findNodesAll = 12000
 )
 
-func (d *Desktop) find(ctx context.Context, in findArgs) (string, int, error) {
+func (d *Desktop) find(ctx context.Context, in findArgs, nodes int) (Found, error) {
 	if in.Name == "" && in.Role == "" {
-		return "", 0, errors.New("give a name, a role or both")
+		return Found{}, errors.New("give a name, a role or both")
 	}
 	g, err := d.geometry()
 	if err != nil {
-		return "", 0, err
+		return Found{}, err
 	}
 	var ws []Window
 	if in.Window != 0 {
 		_, w, err := d.target(in.Window)
 		if err != nil {
-			return "", 0, err
+			return Found{}, err
 		}
 		ws = []Window{*w}
 	} else {
 		tree, err := d.Sway.Tree()
 		if err != nil {
-			return "", 0, err
+			return Found{}, err
 		}
 		ws = tree.Windows()
 	}
-	opts := TreeOptions{MaxDepth: 40, MaxNodes: findNodes, All: in.All}
-	if in.All {
-		opts.MaxNodes = findNodesAll
-	}
+	opts := TreeOptions{MaxDepth: 40, MaxNodes: nodes, All: in.All}
 	return d.A11y.Find(ctx, ws, g, Query{Name: in.Name, Role: in.Role, Limit: cmp.Or(in.Limit, 30)}, opts)
 }
 
@@ -1603,31 +1604,19 @@ func (d *Desktop) clickElement(ctx context.Context, in elementArgs) (*mcp.CallTo
 			return nil, err
 		}
 	}
+	defer d.lock(ctx)()
+	ctx = context.WithValue(ctx, heldKey{}, true) // the lock is held already
+	r, g, err := d.reach(ctx, in.Ref, human)
+	if err != nil {
+		return nil, err
+	}
 	if human {
-		defer d.lock(ctx)()
-		ctx := context.WithValue(ctx, heldKey{}, true) // the lock is held already
-		r, g, err := d.reach(ctx, in.Ref)
-		if err != nil {
-			return nil, err
-		}
 		x, y := d.Human.Within(r)
 		if err := d.clickAt(ctx, g, x, y, "left", 1, nil, true, float64(min(r.Width, r.Height))); err != nil {
 			return nil, err
 		}
 		s := g.ToShot(Rect{X: x, Y: y})
 		return text("Clicked %s with the pointer at (%d,%d).", in.Ref, s.X, s.Y), nil
-	}
-	tree, err := d.Sway.Tree()
-	if err != nil {
-		return nil, err
-	}
-	r, err := d.A11y.Bounds(ctx, in.Ref, tree)
-	if err != nil {
-		return nil, err
-	}
-	g, err := d.geometry()
-	if err != nil {
-		return nil, err
 	}
 	x, y := r.X+r.Width/2, r.Y+r.Height/2
 	if err := d.clickAt(ctx, g, x, y, "left", 1, nil, false, 0); err != nil {
@@ -1637,13 +1626,74 @@ func (d *Desktop) clickElement(ctx context.Context, in elementArgs) (*mcp.CallTo
 	return text("Clicked the centre of %s at (%d,%d).", in.Ref, s.X, s.Y), nil
 }
 
-// reach is where an element a person is about to click is, once it can be
-// clicked: one that is out of its window's view is first scrolled to, as
-// scroll_to does as a person. A pointer cannot click what is not on the screen,
-// where an action over the accessibility bus could. It must be called with the
-// input lock held.
-func (d *Desktop) reach(ctx context.Context, ref string) (Rect, Geometry, error) {
+// topAt is the window drawn at a point of the layout, the one a press there goes
+// to: a floating one before a tiled, and the later of two floating ones.
+func topAt(tree *Node, x, y int) *Window {
+	var at *Window
+	for _, w := range tree.Windows() {
+		r := w.Rect
+		if x < r.X || x >= r.X+r.Width || y < r.Y || y >= r.Y+r.Height || (w.Visible != nil && !*w.Visible) {
+			continue
+		}
+		if at == nil || w.Floating || !at.Floating {
+			at = &w
+		}
+	}
+	return at
+}
+
+// raise brings an element's window to the front when it is behind another tab or
+// on another workspace, where a click at the element's place would go to whatever
+// is in front. It must be called with the input lock held.
+func (d *Desktop) raise(ctx context.Context, g Geometry, ref string) error {
+	id, err := d.A11y.WindowOf(ref)
+	if err != nil {
+		return err
+	}
+	for try := 0; ; try++ {
+		tree, err := d.Sway.Tree()
+		if err != nil {
+			return err
+		}
+		w := tree.Find(id)
+		switch {
+		case w == nil:
+			return fmt.Errorf("%s's window %d is gone", ref, id)
+		case w.Output != "" && g.Output != "" && w.Output != g.Output:
+			return fmt.Errorf("%s is in window %d on another screen, %s, where the pointer cannot go; move_window brings it here", ref, id, w.Output)
+		case w.Visible == nil || *w.Visible:
+			if try > 0 {
+				sleep(ctx, 150*time.Millisecond) // it is drawn a moment after it is shown
+			}
+			return ctx.Err()
+		case try == 0:
+			if err := d.Sway.Command(fmt.Sprintf("[con_id=%d] focus", id)); err != nil {
+				return err
+			}
+		case try > 20:
+			return fmt.Errorf("%s's window %d did not come to the front", ref, id)
+		}
+		sleep(ctx, 50*time.Millisecond)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+}
+
+// reach is where an element the pointer is about to click is, once it can be
+// clicked: its window is brought to the front, and one that is out of its window's
+// view is first scrolled to, as a person would (human) or by asking its app. A
+// pointer cannot click what is not on the screen, where an action over the
+// accessibility bus could. It must be called with the input lock held.
+func (d *Desktop) reach(ctx context.Context, ref string, human bool) (Rect, Geometry, error) {
 	g, err := d.geometry()
+	if err != nil {
+		return Rect{}, g, err
+	}
+	if err := d.raise(ctx, g, ref); err != nil {
+		return Rect{}, g, err
+	}
+	id, err := d.A11y.WindowOf(ref)
 	if err != nil {
 		return Rect{}, g, err
 	}
@@ -1657,23 +1707,31 @@ func (d *Desktop) reach(ctx context.Context, ref string) (Rect, Geometry, error)
 			return Rect{}, g, err
 		}
 		view := g.Layout
-		if id, err := d.A11y.WindowOf(ref); err == nil {
-			if w := tree.Find(id); w != nil {
-				view = w.Content()
-			}
+		if w := tree.Find(id); w != nil {
+			view = w.Content()
 		}
 		x, y := r.X+r.Width/2, r.Y+r.Height/2
 		in := func(v Rect) bool { return x >= v.X && x < v.X+v.Width && y >= v.Y && y < v.Y+v.Height }
 		if in(view) && in(g.Layout) {
+			if top := topAt(tree, x, y); top != nil && top.ID != id {
+				return Rect{}, g, fmt.Errorf("%s is under window %d (%s), which would get the click; close or move that first", ref, top.ID, top.App())
+			}
 			return r, g, nil
 		}
 		if try > 0 {
 			return Rect{}, g, fmt.Errorf("%s is not in view and scrolling did not bring it there; it cannot be clicked with the pointer", ref)
 		}
-		if _, err := d.wheelTo(ctx, ref); err != nil {
-			return Rect{}, g, err
+		if human {
+			if _, err := d.wheelTo(ctx, ref); err != nil {
+				return Rect{}, g, err
+			}
+			d.Human.Nap(d.Human.Beat())
+			continue
 		}
-		d.Human.Nap(d.Human.Beat())
+		if err := d.A11y.ScrollTo(ctx, ref); err != nil {
+			return Rect{}, g, fmt.Errorf("%s is not in view, so it cannot be clicked with the pointer: %w", ref, err)
+		}
+		sleep(ctx, 150*time.Millisecond) // the app scrolls a moment after it says it will
 	}
 }
 
@@ -1699,7 +1757,7 @@ func (d *Desktop) setText(ctx context.Context, in setTextArgs) (*mcp.CallToolRes
 			return nil, errors.New("as a person, set_text types the text, and its line break or tab would press Return or Tab; put it on the clipboard with clipboard_set and paste with ctrl+v, or pass as_human:false")
 		}
 		ctx := context.WithValue(ctx, heldKey{}, true) // the lock is held already
-		r, g, err := d.reach(ctx, in.Ref)
+		r, g, err := d.reach(ctx, in.Ref, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1799,6 +1857,9 @@ func (d *Desktop) wheelTo(ctx context.Context, ref string) (note string, err err
 	w := tree.Find(id)
 	if w == nil {
 		return "", fmt.Errorf("%s's window %d is gone", ref, id)
+	}
+	if err := d.raise(ctx, g, ref); err != nil {
+		return "", err
 	}
 	view := w.Content()
 	inView := func(x, y int) bool {
@@ -1925,7 +1986,7 @@ func (d *Desktop) slideTo(ctx context.Context, ref string, v float64) (now, note
 	if there(cur) {
 		return shown(cur), "", nil
 	}
-	r, g, err := d.reach(ctx, ref)
+	r, g, err := d.reach(ctx, ref, true)
 	if err != nil {
 		return "", "", err
 	}
@@ -2084,7 +2145,9 @@ func (d *Desktop) waitFor(ctx context.Context, in waitForArgs) (*mcp.CallToolRes
 	if in.Title != "" {
 		what = fmt.Sprintf("a window matching %q", in.Title)
 	}
+	var unsure error // why a widget that was not found may be there all the same
 	look := func() (string, bool, error) {
+		unsure = nil
 		if in.Title != "" {
 			g, err := d.geometry()
 			if err != nil {
@@ -2102,8 +2165,20 @@ func (d *Desktop) waitFor(ctx context.Context, in waitForArgs) (*mcp.CallToolRes
 			}
 			return "", false, nil
 		}
-		out, n, err := d.find(ctx, findArgs{Name: in.Name, Role: in.Role, Window: in.Window, Limit: 5})
-		return out, n > 0, err
+		nodes := findNodes
+		if in.Gone {
+			if in.Window != 0 {
+				if tree, err := d.Sway.Tree(); err == nil && tree.Find(in.Window) == nil {
+					return "", false, nil // it went with its window
+				}
+			}
+			nodes = findNodesAll // not there has to mean looked for everywhere
+		}
+		out, err := d.find(ctx, findArgs{Name: in.Name, Role: in.Role, Window: in.Window, Limit: 5}, nodes)
+		if unsure = out.Unsure; unsure == nil && in.Window != 0 && out.NoTree > 0 {
+			unsure = fmt.Errorf("window %d %w", in.Window, errNoTree)
+		}
+		return out.Text, out.N > 0, err
 	}
 	start := time.Now()
 	for {
@@ -2114,10 +2189,13 @@ func (d *Desktop) waitFor(ctx context.Context, in waitForArgs) (*mcp.CallToolRes
 			return nil, err // a window that is not there will not come back
 		case err == nil && found && !in.Gone:
 			return text("There after %d ms:\n%s", ms, out), nil
-		case err == nil && !found && in.Gone:
+		case err == nil && !found && in.Gone && unsure == nil:
 			return text("Gone after %d ms.", ms), nil
 		}
 		if ms >= int64(timeout) {
+			if in.Gone && !found {
+				return nil, fmt.Errorf("could not tell within %d ms whether %s is gone: %w", timeout, what, cmp.Or(err, unsure))
+			}
 			if in.Gone {
 				return nil, fmt.Errorf("%s was still there after %d ms", what, timeout)
 			}

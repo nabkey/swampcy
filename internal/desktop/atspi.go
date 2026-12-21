@@ -209,6 +209,11 @@ type A11y struct {
 	ids   map[accRef]string
 	next  int
 
+	// missing is, by window, until when a window without an accessibility tree is
+	// given time to get one.
+	missingMu sync.Mutex
+	missing   map[int64]time.Time
+
 	toolkitMu sync.Mutex
 	toolkits  map[string]string // an application's bus name → its ToolkitName
 }
@@ -298,6 +303,9 @@ type node struct {
 	// hidden marks a web container that is not showing, visited only for what is
 	// in it: it is neither outlined nor matched.
 	hidden bool
+	// unread marks an element that did not answer in time, so that what is in it
+	// is not known.
+	unread bool
 }
 
 func (n *node) has(iface string) bool { return slices.Contains(n.ifaces, iface) }
@@ -331,7 +339,8 @@ func (a *A11y) fetchLite(ctx context.Context, conn *dbus.Conn, r accRef, childre
 		n.states = st
 	}
 	if children {
-		_ = a.call(ctx, conn, r, ifAccessible+".GetChildren", &n.children)
+		err := a.call(ctx, conn, r, ifAccessible+".GetChildren", &n.children)
+		n.unread = errors.Is(err, context.DeadlineExceeded)
 		if len(n.children) > maxChildren {
 			n.more = len(n.children) - maxChildren
 			n.children = n.children[:maxChildren]
@@ -386,6 +395,10 @@ func (a *A11y) fetchAll(ctx context.Context, conn *dbus.Conn, refs []accRef, lit
 		go func() {
 			defer func() { <-sem; wg.Done() }()
 			n, err := a.fetchLite(ctx, conn, r, true)
+			if errors.Is(err, context.DeadlineExceeded) {
+				out[i] = &node{ref: r, unread: true}
+				return
+			}
 			if err != nil {
 				return
 			}
@@ -414,13 +427,18 @@ func (a *A11y) frame(ctx context.Context, conn *dbus.Conn, w Window) (accRef, []
 		return accRef{}, nil, fmt.Errorf("accessibility registry: %w", err)
 	}
 	var byTitle []accRef
+	var silent error
 	for _, app := range apps {
 		var pid uint32
 		cctx, cancel := context.WithTimeout(ctx, a.timeout())
 		err := conn.BusObject().CallWithContext(cctx, "org.freedesktop.DBus.GetConnectionUnixProcessID", 0, app.Bus).Store(&pid)
 		cancel()
 		var frames []accRef
-		if a.call(ctx, conn, app, ifAccessible+".GetChildren", &frames) != nil || len(frames) == 0 {
+		cerr := a.call(ctx, conn, app, ifAccessible+".GetChildren", &frames)
+		if cerr != nil && err == nil && int(pid) == w.PID {
+			silent = cerr
+		}
+		if cerr != nil || len(frames) == 0 {
 			continue
 		}
 		var named, active []accRef
@@ -461,7 +479,31 @@ func (a *A11y) frame(ctx context.Context, conn *dbus.Conn, w Window) (accRef, []
 	if len(byTitle) == 1 {
 		return byTitle[0], nil, nil
 	}
-	return accRef{}, nil, fmt.Errorf("window %d (%s, pid %d) has no accessibility tree: the app may not support AT-SPI, or started before accessibility was on; start it again with launch", w.ID, w.App(), w.PID)
+	if silent != nil {
+		return accRef{}, nil, fmt.Errorf("window %d (%s, pid %d) is not answering: %w", w.ID, w.App(), w.PID, silent)
+	}
+	return accRef{}, nil, fmt.Errorf("window %d (%s, pid %d) %w: the app may not support AT-SPI, or started before accessibility was on; start it again with launch", w.ID, w.App(), w.PID, errNoTree)
+}
+
+// errNoTree is a window whose app is not on the accessibility bus, as a terminal's
+// never is. It is not one that is there and does not answer.
+var errNoTree = errors.New("has no accessibility tree")
+
+// treeDue is until when a window found with no tree is given time to get one: an
+// app registers a moment after its window appears. That is counted from the first
+// time the window was looked at, so a window that never gets one is waited for once.
+func (a *A11y) treeDue(id int64) time.Time {
+	a.missingMu.Lock()
+	defer a.missingMu.Unlock()
+	due, ok := a.missing[id]
+	if !ok {
+		if a.missing == nil || len(a.missing) > 1000 {
+			a.missing = map[int64]time.Time{}
+		}
+		due = time.Now().Add(frameWait)
+		a.missing[id] = due
+	}
+	return due
 }
 
 // toLayout maps an element's window coordinates onto the layout: its offset from
@@ -545,19 +587,21 @@ type walker struct {
 	lite bool
 	// inDoc counts the web documents the walk is inside.
 	inDoc int
+	// unread counts the elements that did not answer.
+	unread int
 }
 
-func (a *A11y) walker(ctx context.Context, w Window, g Geometry, opts TreeOptions) (*walker, *node, error) {
+// walker finds a window's tree and reads its root. With wait, a window that has no
+// tree yet is given time to get one (treeDue).
+func (a *A11y) walker(ctx context.Context, w Window, g Geometry, opts TreeOptions, wait bool) (*walker, *node, error) {
 	conn, err := a.bus(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	// An app registers with AT-SPI a moment after its window appears, so a window
-	// launched just now gets a little time.
 	var f accRef
 	var popups []accRef
-	for deadline := time.Now().Add(frameWait); ; {
-		if f, popups, err = a.frame(ctx, conn, w); err == nil || time.Now().After(deadline) {
+	for {
+		if f, popups, err = a.frame(ctx, conn, w); err == nil || !wait || time.Now().After(a.treeDue(w.ID)) {
 			break
 		}
 		select {
@@ -603,6 +647,12 @@ func (wk *walker) visit(ctx context.Context, n, parent *node, depth int, fn func
 		}
 		if cn == nil {
 			continue // gone since its parent listed it
+		}
+		if cn.unread {
+			wk.unread++
+			if cn.role == "" {
+				continue
+			}
 		}
 		if !wk.opts.All && len(cn.states) > 0 && !cn.states.has(stateShowing) {
 			if wk.inDoc == 0 || !webContainers[cn.role] || len(cn.children) == 0 {
@@ -664,7 +714,7 @@ func clip(s string, n int) string {
 // other element tools take, its role and name, and its bounds in screenshot
 // pixels.
 func (a *A11y) Tree(ctx context.Context, w Window, g Geometry, opts TreeOptions) (string, error) {
-	wk, root, err := a.walker(ctx, w, g, opts)
+	wk, root, err := a.walker(ctx, w, g, opts, true)
 	if err != nil {
 		return "", err
 	}
@@ -730,53 +780,92 @@ type Query struct {
 	Limit      int
 }
 
-// Find searches the given windows' trees and lists matching elements.
-// It also returns how many matched.
-func (a *A11y) Find(ctx context.Context, ws []Window, g Geometry, q Query, opts TreeOptions) (string, int, error) {
+// Found is what a search came to.
+type Found struct {
+	Text string // the matches, a line each, or that there are none
+	N    int    // how many matched
+	// NoTree counts the windows that have no accessibility tree to search, and
+	// Unsure says why something else could not be searched: an app that did not
+	// answer, or a tree too large. With either, no match does not mean not there.
+	NoTree int
+	Unsure error
+}
+
+// Find searches the given windows' trees and lists matching elements. A window
+// with no tree is waited for only when nothing matches in the others.
+func (a *A11y) Find(ctx context.Context, ws []Window, g Geometry, q Query, opts TreeOptions) (Found, error) {
 	name, role := strings.ToLower(q.Name), strings.ToLower(q.Role)
 	var b strings.Builder
 	found := 0
-	var errs []string
-	for _, w := range ws {
-		wk, root, err := a.walker(ctx, w, g, opts)
-		if err != nil {
-			errs = append(errs, err.Error())
-			continue
-		}
-		wk.lite = true
-		match := func(n, _ *node, _ int) bool {
+	var unsure, noTree []error
+	for {
+		noTree = nil
+		var missing []Window
+		waiting := false
+		for _, w := range ws {
 			if found >= q.Limit {
-				return false
+				break
 			}
-			if !n.hidden && strings.Contains(strings.ToLower(n.name), name) && strings.Contains(strings.ToLower(n.role), role) {
-				found++
-				a.fill(ctx, wk.conn, n)
-				fmt.Fprintf(&b, "%s — window %d", wk.line(n), w.ID)
-				if len(n.states) > 0 && !n.states.has(stateShowing) {
-					b.WriteString(" (not showing: scroll_to brings it into view)")
+			wk, root, err := a.walker(ctx, w, g, opts, false)
+			if errors.Is(err, errNoTree) {
+				noTree, missing = append(noTree, err), append(missing, w)
+				waiting = time.Now().Before(a.treeDue(w.ID)) || waiting
+				continue
+			}
+			if err != nil {
+				unsure = append(unsure, err)
+				continue
+			}
+			wk.lite = true
+			match := func(n, _ *node, _ int) bool {
+				if found >= q.Limit {
+					return false
 				}
-				b.WriteByte('\n')
+				if !n.hidden && strings.Contains(strings.ToLower(n.name), name) && strings.Contains(strings.ToLower(n.role), role) {
+					found++
+					a.fill(ctx, wk.conn, n)
+					fmt.Fprintf(&b, "%s — window %d", wk.line(n), w.ID)
+					if len(n.states) > 0 && !n.states.has(stateShowing) {
+						b.WriteString(" (not showing: scroll_to brings it into view)")
+					}
+					b.WriteByte('\n')
+				}
+				return true
 			}
-			return true
+			// Popups first, as in an outline: a long page would use up the search.
+			for _, p := range wk.popupRoots(ctx) {
+				wk.visit(ctx, p, nil, 0, match)
+			}
+			wk.visit(ctx, root, nil, 0, match)
+			if root.unread {
+				wk.unread++
+			}
+			if wk.full {
+				unsure = append(unsure, fmt.Errorf("window %d: stopped after %d elements", w.ID, wk.visited))
+			}
+			if wk.unread > 0 {
+				unsure = append(unsure, fmt.Errorf("window %d: %d elements did not answer", w.ID, wk.unread))
+			}
 		}
-		wk.visit(ctx, root, nil, 0, match)
-		for _, p := range wk.popupRoots(ctx) {
-			wk.visit(ctx, p, nil, 0, match)
+		if found > 0 || !waiting || ctx.Err() != nil {
+			break
 		}
-		if wk.full {
-			errs = append(errs, fmt.Sprintf("window %d: stopped after %d elements", w.ID, wk.visited))
-		}
+		sleep(ctx, 250*time.Millisecond)
+		ws = missing
+	}
+	if err := ctx.Err(); err != nil {
+		return Found{}, err
 	}
 	if found == 0 {
 		b.WriteString("no element matches")
-		if len(errs) > 0 {
-			b.WriteString("; " + strings.Join(errs, "; "))
+		for _, err := range append(unsure, noTree...) {
+			b.WriteString("; " + err.Error())
 		}
 		b.WriteByte('\n')
 	} else if found >= q.Limit {
 		fmt.Fprintf(&b, "… stopped at %d matches\n", q.Limit)
 	}
-	return b.String(), found, nil
+	return Found{Text: b.String(), N: found, NoTree: len(noTree), Unsure: errors.Join(unsure...)}, nil
 }
 
 // Activate performs an element's action: the one named, or the first of
