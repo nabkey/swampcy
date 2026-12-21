@@ -49,6 +49,12 @@ no session of its own and serves nothing on the network.
   the output's own scale when that is finer, and less only to keep its long edge within
   `-max-edge`. It MUST say that other tools' coordinates are unchanged, and when the image
   holds more pixels than the output drew, that it is enlarged.
+- `find_text` MUST be offered only when `tesseract` is on PATH at start. It MUST read a capture
+  of the screen, or of the region given, enlarged 2.5 times (less to keep the long edge within
+  4000), in the languages `-ocr-lang` names (default `eng`), and return each place the text is
+  found, ignoring case and spacing, within one line, as the words there with their bounds and
+  centre in screenshot pixels; without `text`, every line. Words tesseract is less than 30%
+  sure of MUST be left out. The capture MUST reach tesseract through a pipe, not a file.
 - A tool that acts (`click`, `move`, `drag`, `mouse_down`, `mouse_up`, `scroll`, `type`, `key`,
   `focus_window`, `close_window`, `launch`, `click_element`, `set_text`, `set_value`,
   `scroll_to`, `wait`, `wait_for`, `batch`) MUST accept `screenshot`. When it is true and the
@@ -73,6 +79,11 @@ no session of its own and serves nothing on the network.
   (1 to 3); `button` is `left`, `right` or `middle`. `modifiers` (`ctrl`, `shift`, `alt`,
   `super`, joined with `+`) MUST be held on swampcy's keyboard from before the first press
   until after the last release, and released if a step fails. `scroll` takes them likewise.
+- `click`, `drag`, `mouse_down`, `scroll`, `type` and `key` MUST take `expect_window`, a window
+  id. With it, once the input lock is held and the pointer is there, and before anything is
+  pressed or scrolled, the window that would get the input (the one drawn at the point, or for
+  `type` and `key` the focused one) MUST be that one, or the tool MUST fail, naming the window
+  that would have got it. A menu counts as the window drawn under it.
 - `drag` MUST press at the start, pass through intermediate points to the end, and release,
   releasing the button if any step fails. With `via` it MUST pass through those points in
   order; with `hold_ms` (at most 5000) it MUST pause that long between pressing and moving.
@@ -348,6 +359,18 @@ no session of its own and serves nothing on the network.
 - `-version` MUST print the commit the binary was built from (Go's `vcs.revision`, else the
   module version) and exit.
 
+### `swampcy doctor`
+
+- `swampcy doctor` MUST check, and print a line each for: the session and sway's version, the
+  output (`-output`) and a screenshot of it, the seat (`-seat`), the Wayland protocols swampcy
+  uses, the accessibility bus, the programs it runs, and for `swampcy web` the codecs and the
+  tailnet. Each MUST be `ok`, `warn` for what only some tools need, or `FAIL` for what swampcy
+  cannot work without, and it MUST exit with status 1 when any is `FAIL`.
+- It MUST NOT change anything. It MUST NOT create a pointer or keyboard: a keyboard that comes
+  and goes can leave the seat without one.
+- It MUST write the home directory as `~`, and MUST NOT print a login, host name, address or
+  window title.
+
 ## Out of scope
 
 - Starting or owning a session (swampcy attaches to one).
@@ -376,4 +399,5 @@ This section is guidance, not requirements. [`examples/`](../examples/) has a wo
   swampcy, so a new binary takes effect at the next session; restarting sway is never needed
   for that, and closes every app on it.
 - Install grim, and `at-spi2-core` for the widget tools. `img2webp` (libwebp) or ffmpeg is
-  needed only for `replay`.
+  needed only for `replay`, and tesseract, with the data for its languages, only for
+  `find_text`. `swampcy doctor` says what is missing.

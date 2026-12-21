@@ -131,6 +131,22 @@ func dialWayland(runtimeDir, display string) (*wlConn, error) {
 	return w, nil
 }
 
+// Globals lists what the session's compositor offers, each with its version.
+func Globals(s Session) (map[string]uint32, error) {
+	w, err := dialWayland(s.RuntimeDir, s.WaylandDisplay)
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := map[string]uint32{}
+	for name, gs := range w.globals {
+		out[name] = gs[0].version
+	}
+	return out, nil
+}
+
 func (w *wlConn) newID() uint32 {
 	id := w.nextID
 	w.nextID++

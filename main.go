@@ -18,6 +18,8 @@
 // AV1 or H.264 over WebRTC:
 //
 //	swampcy web -login you@example.com -origin https://box.example.ts.net:8443
+//
+// `swampcy doctor` checks what both need, and says what is missing.
 package main
 
 import (
@@ -46,6 +48,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "web" {
 		os.Exit(runWeb(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "doctor" {
+		os.Exit(runDoctor(os.Args[2:]))
+	}
 	maxEdge := flag.Int("max-edge", 1568, "screenshots' long edge in pixels; larger screens are scaled down and coordinates converted")
 	jpeg := flag.Bool("jpeg", false, "send screenshots as JPEG instead of PNG")
 	a11y := flag.Bool("a11y", true, "offer the AT-SPI tools and turn accessibility on for the session")
@@ -60,6 +65,7 @@ func main() {
 	replayWidth := flag.Int("replay-width", 640, "replay frames' width in pixels")
 	replayFrames := flag.Int("replay-frames", 40, "most frames a replay holds")
 	replayKeep := flag.Duration("replay-keep", 7*24*time.Hour, "delete replay clips older than this")
+	ocrLang := flag.String("ocr-lang", "eng", "languages find_text reads, as tesseract names them, e.g. eng+deu")
 	version := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -88,6 +94,13 @@ func main() {
 
 	if *sites != "" {
 		d.Sites = &desktop.Sites{Path: *sites}
+	}
+	if !desktop.OCRLang.MatchString(*ocrLang) {
+		log.Error("start", "err", fmt.Errorf("-ocr-lang %q: want tesseract's names joined with +, such as eng+deu", *ocrLang))
+		os.Exit(2)
+	}
+	if _, err := exec.LookPath("tesseract"); err == nil {
+		d.ReadText = desktop.Tesseract{Lang: *ocrLang}.Read
 	}
 	if *replay {
 		d.Replay = &desktop.Replay{Screen: live, Dir: *replayDir, Width: *replayWidth, Size: *replayFrames, Keep: *replayKeep,
@@ -153,6 +166,15 @@ func defaultReplayDir() string {
 	return filepath.Join(home, ".local", "state", "swampcy", "replays")
 }
 
+// defaultFilesDir is ~/Downloads/swampcy.
+func defaultFilesDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Downloads", "swampcy")
+}
+
 // revision is the commit the binary was built from, when Go recorded it.
 func revision() string {
 	if bi, ok := debug.ReadBuildInfo(); ok {
@@ -186,6 +208,7 @@ func runWeb(args []string) int {
 	ownOutput := fs.String("own-output", "", "the owner's desktop, sized to each viewer that asks for it (default none)")
 	seat := fs.String("seat", "", "the seat viewers' input joins (default the first)")
 	singleSeat := fs.String("single-seat-apps", web.DefaultSingleSeatApps, "app IDs or X11 classes (a regexp) whose windows get viewers' input on the first seat, since they bind no other; empty for none")
+	files := fs.String("files", defaultFilesDir(), "directory the page sends files to and gets them from; empty for none")
 	_ = fs.Parse(args)
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -212,7 +235,7 @@ func runWeb(args []string) int {
 	}
 	srv, err := web.New(web.Options{Login: *login, Origin: *origin, UDP: *udp, Codec: *codecName, FPS: *fps,
 		StartKbps: *startKbps, MaxKbps: *maxKbps, Quality: *quality, Threads: *threads, H264Profile: *h264Profile,
-		AgentOutput: *agentOutput, OwnOutput: *ownOutput, Seat: *seat, SingleSeatApps: singleSeatApps, Log: log}, live)
+		AgentOutput: *agentOutput, OwnOutput: *ownOutput, Seat: *seat, SingleSeatApps: singleSeatApps, Files: *files, Log: log}, live)
 	if err != nil {
 		log.Error("start", "err", err)
 		return 1

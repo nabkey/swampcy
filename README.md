@@ -20,6 +20,8 @@ my phone with `swampcy web`.
 - `grim`, for screenshots
 - `at-spi2-core`, for the widget tools
 - `img2webp` (libwebp) or `ffmpeg`, for the `replay` tool's clips
+- `tesseract`, if you want `find_text`, which reads the screen for apps the widget tools
+  cannot see into
 - for `swampcy web`: [Tailscale](https://tailscale.com) with HTTPS certificates on, and libaom
   (AV1) or OpenH264 (H.264) as shared libraries, on x86-64 or arm64. swampcy loads them at run
   time and needs no cgo; without them the MCP server still works.
@@ -28,6 +30,9 @@ The pointer and keyboard are swampcy's own: it holds a virtual pointer and keybo
 seat, because a headless seat has none and apps ignore input without them, and it types on
 that keyboard. With several seats or outputs, `-seat` (default `seat0`) and `-output` (default
 the top-left one) say which it joins and sees.
+
+`swampcy doctor` checks all of this and says what is missing. It changes nothing, and what it
+prints has no names or addresses in it, so it can go in a bug report as it is.
 
 ## Install
 
@@ -50,6 +55,7 @@ switched on.
 | `clipboard_get`, `clipboard_set` | the clipboard's text |
 | `windows`, `focus_window`, `move_window`, `close_window`, `launch` | sway's windows, and starting apps |
 | `accessibility_tree`, `find_elements` | widgets, each with a ref like `e12`; popups and off-screen ones too |
+| `find_text` | text read from the picture (OCR), and where it is; only with `tesseract` installed |
 | `click_element`, `set_text`, `get_text`, `set_value`, `scroll_to` | act on a widget by ref |
 | `wait`, `wait_for` | until a widget or a window is there, or gone |
 | `site_settings`, `set_site_settings` | where swampcy acts as a person would, site by site |
@@ -57,7 +63,9 @@ switched on.
 | `replay` | an animated clip of what the agent did, saved under `-replay-dir` |
 
 Every tool that acts takes `screenshot: true`, which waits for the screen to stop changing and
-returns it with the result, so seeing what a click did is not a second call.
+returns it with the result, so seeing what a click did is not a second call. The tools that
+press something by position or on the focused window take `expect_window`, and press nothing
+when another window would get it.
 
 swampcy can move, click and type as a person's hand would: the pointer travels a bowed,
 wavering path, sometimes runs past its target and comes back, and lands a pixel or two off;
@@ -88,7 +96,8 @@ long edge (`-max-edge`); swampcy converts them to the screen's.
 `swampcy web` serves the desktop to a browser, phone included: the screen as AV1 or H.264 over
 WebRTC, encoded only when something on it changes, and your pointer, touch and keyboard sent
 back. With a second output and seat in sway's config it also gives you a desktop of your own
-beside the agents', and windows can move between the two.
+beside the agents', and windows can move between the two. The page also sends files to the
+machine and gets them back, from one directory (`-files`, default `~/Downloads/swampcy`).
 
 ```sh
 swampcy web -login you@example.com -origin https://box.example.ts.net:8443

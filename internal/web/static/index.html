@@ -28,6 +28,7 @@
     </div>
     <div id="wins" role="dialog" aria-label="windows" hidden></div>
     <div id="apps" role="dialog" aria-label="apps" hidden></div>
+    <div id="files" role="dialog" aria-label="files" hidden></div>
     <button id="fit" type="button" title="fit to screen" aria-label="fit to screen" hidden>⤢</button>
   </div>
 
@@ -42,6 +43,7 @@
       <button id="b-stats" type="button" title="stats" aria-label="stats" aria-pressed="false">ⓘ</button>
       <button id="b-zoom" type="button" title="zoom: less is more room" aria-label="zoom" hidden>3×</button>
       <button id="b-apps" type="button" title="open an app on your desktop" aria-label="apps" aria-pressed="false" hidden>⊕</button>
+      <button id="b-files" type="button" title="send files to the desktop, and get them from it" aria-label="files" aria-pressed="false" hidden>📁</button>
       <button id="b-desk" type="button" title="switch desktop" aria-label="switch desktop" hidden>⇄</button>
       <button id="b-wins" type="button" title="move windows between desktops" aria-label="windows" aria-pressed="false" hidden>▣</button>
     </div>
@@ -64,6 +66,7 @@
     <button type="button" data-combo="ctrl" data-key="44">^Z</button>
   </div>
 </div>
+<input id="pick" type="file" multiple hidden>
 <textarea id="kbd" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" inputmode="text" enterkeyhint="enter" aria-label="keyboard input" tabindex="-1"></textarea>
 <script type="module" src="app.js"></script>
 </body>

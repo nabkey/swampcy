@@ -46,7 +46,7 @@ The page opens `wss://<origin>/ws`. Messages are JSON text, one object each, wit
 | From | `type` | Fields | Meaning |
 |---|---|---|---|
 | page | `offer` | `sdp`, `screen`, and with `own`: `width`, `height`, `dpr`, `zoom` | An SDP offer with one receive-only video transceiver and a data channel labelled `input`. Candidates MAY be absent. `screen` is the desktop asked for, `agent` or `own`; for `own`, the page's size in CSS pixels, its pixel ratio, and the zoom wanted (0 for the most). |
-| server | `answer` | `sdp`, `codec`, `width`, `height`, `screen`, `screens`, and for `own`: `zoom`, `maxZoom` | The answer, with all of the server's candidates in it (no trickle); the codec chosen (`AV1` or `H264`); the screen's size in device pixels; the desktop given; the desktops there are; and the owner's desktop's zoom and the most it could be. |
+| server | `answer` | `sdp`, `codec`, `width`, `height`, `screen`, `screens`, `files`, and for `own`: `zoom`, `maxZoom` | The answer, with all of the server's candidates in it (no trickle); the codec chosen (`AV1` or `H264`); the screen's size in device pixels; the desktop given; the desktops there are; whether there are files to send and get; and the owner's desktop's zoom and the most it could be. |
 | server | `error` | `message` | The session cannot start; the socket closes after it. |
 | page | `keyframe` | | Asks for a keyframe now (also available as RTCP PLI). |
 | page | `windows` | | Asks for the windows. |
@@ -112,6 +112,26 @@ The page opens `wss://<origin>/ws`. Messages are JSON text, one object each, wit
   first window moved, and one when none came.
 - The page MUST show its apps control only when the owner's desktop exists, and MUST say
   that an app is starting when one is chosen.
+
+### Files ([design](design.md#files-to-and-from-the-desktop))
+
+- With `-files` (default `~/Downloads/swampcy`), the server MUST offer that directory's plain
+  files. With `-files ""` it MUST answer 404 for all of this, and the page MUST show no control.
+- `GET /files` MUST list them, newest first, as JSON: `dir`, and `files` with each `name`, `size`
+  and `modified`. Hidden files, directories, symbolic links and anything else that is not a
+  plain file MUST NOT be listed or sent.
+- `GET /files/<name>` MUST send one as `application/octet-stream` with
+  `Content-Disposition: attachment`, so that a page among the files never runs as this one.
+- `POST /files/<name>` MUST be refused with 403 unless its `Origin` equals `-origin` exactly. It
+  MUST keep the body, at most 2 GiB, under the last part of the name with leading dots and
+  unprintable characters taken out, and answer 201 with the name it was given. It MUST NOT
+  write over a file: a name that is taken gets ` (1)`, ` (2)` and so on before its extension.
+  A file MUST NOT appear under its name until all of it has arrived. The directory MUST be made
+  when it is first needed, mode 0700, and files 0600.
+- No request MAY reach outside the directory, by its name or through a symbolic link.
+- File names MUST NOT be logged.
+- The page MUST send files chosen in its panel or dropped on it, one at a time, showing how far
+  each has got, and MUST say when one failed.
 
 ### Input (data channel `input`)
 

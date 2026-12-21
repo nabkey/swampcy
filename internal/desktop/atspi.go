@@ -236,6 +236,28 @@ func (a *A11y) Enable(ctx context.Context) error {
 	return obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Set", 0, "org.a11y.Status", "IsEnabled", dbus.MakeVariant(true)).Err
 }
 
+// Status reports whether accessibility is on, and how many apps are on its bus. It
+// changes nothing.
+func (a *A11y) Status(ctx context.Context) (on bool, apps int, err error) {
+	sess, err := dbus.Connect(a.BusAddress)
+	if err != nil {
+		return false, 0, fmt.Errorf("session bus: %w", err)
+	}
+	defer sess.Close()
+	if err := a.prop(ctx, sess, accRef{Bus: "org.a11y.Bus", Path: "/org/a11y/bus"}, "org.a11y.Status", "IsEnabled", &on); err != nil {
+		return false, 0, fmt.Errorf("%w (is at-spi2-core installed?)", err)
+	}
+	conn, err := a.bus(ctx)
+	if err != nil {
+		return on, 0, err
+	}
+	var refs []accRef
+	if err := a.call(ctx, conn, registryRoot, ifAccessible+".GetChildren", &refs); err != nil {
+		return on, 0, fmt.Errorf("accessibility registry: %w", err)
+	}
+	return on, len(refs), nil
+}
+
 func (a *A11y) timeout() time.Duration {
 	if a.Timeout > 0 {
 		return a.Timeout
