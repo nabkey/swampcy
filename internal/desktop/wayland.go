@@ -345,11 +345,17 @@ func (w *wlConn) bindVersion(iface string, maxVersion uint32) (uint32, uint32, e
 	if len(gs) == 0 {
 		return 0, 0, fmt.Errorf("the compositor does not offer %s", iface)
 	}
-	return w.bindGlobal(iface, gs[0], maxVersion)
+	return w.bindGlobal(iface, gs[0], maxVersion, nil)
 }
 
-func (w *wlConn) bindGlobal(iface string, g wlGlobal, maxVersion uint32) (uint32, uint32, error) {
+// bindGlobal binds g. on, when not nil, is given the new object's id and returns the
+// handler of its events, which is in place before the request is sent: a compositor
+// may answer a bind at once, and an event with no handler is dropped.
+func (w *wlConn) bindGlobal(iface string, g wlGlobal, maxVersion uint32, on func(id uint32) func(opcode uint16, body []byte)) (uint32, uint32, error) {
 	id := w.alloc()
+	if on != nil {
+		w.handle(id, on(id))
+	}
 	v := min(g.version, maxVersion)
 	// The registry is object 2, the first id dialWayland allocated.
 	return id, v, w.send(2, wlRegistryBind, nil, g.name, iface, v, id)
@@ -377,7 +383,7 @@ func (w *wlConn) bindNamed(iface, want string, maxVersion uint32) (uint32, error
 		return 0, fmt.Errorf("the compositor does not offer %s", iface)
 	}
 	if want == "" {
-		id, _, err := w.bindGlobal(iface, gs[0], maxVersion)
+		id, _, err := w.bindGlobal(iface, gs[0], maxVersion, nil)
 		return id, err
 	}
 	ev := nameEvents[iface]
@@ -388,19 +394,20 @@ func (w *wlConn) bindNamed(iface, want string, maxVersion uint32) (uint32, error
 		if g.version < ev.since {
 			continue
 		}
-		id, _, err := w.bindGlobal(iface, g, max(maxVersion, ev.since))
+		id, _, err := w.bindGlobal(iface, g, max(maxVersion, ev.since), func(id uint32) func(uint16, []byte) {
+			return func(op uint16, body []byte) {
+				if op == ev.opcode {
+					name, _ := wireString(body)
+					mu.Lock()
+					names[id] = name
+					mu.Unlock()
+				}
+			}
+		})
 		if err != nil {
 			return 0, err
 		}
 		ids = append(ids, id)
-		w.handle(id, func(op uint16, body []byte) {
-			if op == ev.opcode {
-				name, _ := wireString(body)
-				mu.Lock()
-				names[id] = name
-				mu.Unlock()
-			}
-		})
 	}
 	err := w.roundtrip()
 	var seen []string
