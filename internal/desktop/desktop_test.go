@@ -87,19 +87,20 @@ type fakeA11y struct {
 	scrolledTo  int            // ScrollTo calls
 	valuesSet   []float64      // SetValue calls
 	finds       int
+	unsure      error
 	findAfter   int // Find matches nothing until its findAfter'th call
 }
 
 func (f *fakeA11y) Tree(_ context.Context, w Window, _ Geometry, o TreeOptions) (string, error) {
 	return fmt.Sprintf("tree of %d depth %d nodes %d", w.ID, o.MaxDepth, o.MaxNodes), nil
 }
-func (f *fakeA11y) Find(_ context.Context, ws []Window, _ Geometry, q Query, o TreeOptions) (string, int, error) {
+func (f *fakeA11y) Find(_ context.Context, ws []Window, _ Geometry, q Query, o TreeOptions) (Found, error) {
 	f.finds++
 	n := 1
 	if f.findAfter > 0 && f.finds < f.findAfter {
 		n = 0
 	}
-	return fmt.Sprintf("find %q %q in %d windows, limit %d all %v", q.Name, q.Role, len(ws), q.Limit, o.All), n, nil
+	return Found{Text: fmt.Sprintf("find %q %q in %d windows, limit %d all %v", q.Name, q.Role, len(ws), q.Limit, o.All), N: n, Unsure: f.unsure}, nil
 }
 func (f *fakeA11y) ScrollTo(context.Context, string) error { f.scrolledTo++; return nil }
 func (f *fakeA11y) SetValue(_ context.Context, _ string, v float64) (string, error) {

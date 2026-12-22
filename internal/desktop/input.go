@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -96,24 +97,40 @@ func ParseKeys(s string) ([]Combo, error) {
 				c.Mods = append(c.Mods, m)
 				continue
 			}
-			c.Key = keysym(p)
+			key, err := keysym(p, len(c.Mods) > 0)
+			if err != nil {
+				return nil, err
+			}
+			c.Key = key
 		}
 		out = append(out, c)
 	}
 	return out, nil
 }
 
-func keysym(k string) string {
+// keysym names the key k stands for. A single character is the key that types it.
+// With modifiers (shortcut), a letter's case is ignored: "ctrl+A" is ctrl+a, and
+// shift is explicit.
+func keysym(k string, shortcut bool) (string, error) {
 	if n, ok := keyNames[strings.ToLower(k)]; ok {
-		return n
+		return n, nil
 	}
-	if utf8.RuneCountInString(k) == 1 {
-		return strings.ToLower(k) // "A" with ctrl means ctrl+a; shift is explicit
+	if c, n := utf8.DecodeRuneInString(k); n == len(k) {
+		if shortcut {
+			c = unicode.ToLower(c)
+		}
+		if name, ok := punct[c]; ok {
+			return name, nil
+		}
+		if _, ok := usKeys[c]; ok {
+			return string(c), nil
+		}
+		return runeKeysym(c)
 	}
 	if len(k) >= 2 && (k[0] == 'f' || k[0] == 'F') {
 		if n, err := strconv.Atoi(k[1:]); err == nil && n >= 1 && n <= 35 {
-			return "F" + k[1:]
+			return "F" + k[1:], nil
 		}
 	}
-	return k
+	return k, nil
 }

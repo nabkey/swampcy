@@ -119,7 +119,7 @@ func TestTypeTextOffTheUSKeymap(t *testing.T) {
 		t.Fatalf("%d keymaps, want US, one for the text, US again", len(f.gotKeymaps()))
 	}
 	extra := f.gotKeymaps()[1]
-	for _, want := range []string{"<K1> = 9;", "<K4> = 12;", "key <K1> { [ U00E9 ] };", "key <K2> { [ U0020 ] };", "key <K3> { [ U0065 ] };", "key <K4> { [ Return ] };"} {
+	for _, want := range []string{"<K1> = 94;", "<K2> = 10;", "<K4> = 36;", "key <K1> { [ U00E9 ] };", "key <K2> { [ U0020 ] };", "key <K3> { [ U0065 ] };", "key <K4> { [ Return ] };"} {
 		if !strings.Contains(extra, want) {
 			t.Errorf("extra keymap lacks %q:\n%s", want, extra)
 		}
@@ -127,8 +127,8 @@ func TestTypeTextOffTheUSKeymap(t *testing.T) {
 	if f.gotKeymaps()[2] != f.gotKeymaps()[0] {
 		t.Error("the US keymap was not given back")
 	}
-	// é, space, é, e, Return: each character's evdev code is its slot.
-	want := [][2]uint32{{1, 1}, {1, 0}, {2, 1}, {2, 0}, {1, 1}, {1, 0}, {3, 1}, {3, 0}, {4, 1}, {4, 0}}
+	// é, space, é, e, Return: the spare key, then keys that type; Return on its own.
+	want := [][2]uint32{{86, 1}, {86, 0}, {2, 1}, {2, 0}, {86, 1}, {86, 0}, {3, 1}, {3, 0}, {28, 1}, {28, 0}}
 	if got := keysSent(f, v.keyboard); !reflect.DeepEqual(got, want) {
 		t.Errorf("keys = %v, want %v", got, want)
 	}
@@ -166,11 +166,18 @@ func TestTypeTextSplitsLongAlphabets(t *testing.T) {
 	}
 	_ = v.Sync()
 	keymaps := f.gotKeymaps()
-	if len(keymaps) != 4 {
-		t.Fatalf("%d keymaps, want US, 247 characters, 53, US", len(keymaps))
+	if len(keymaps) != 9 {
+		t.Fatalf("%d keymaps, want US, six of 48 characters, one of 12, US", len(keymaps))
 	}
-	if !strings.Contains(keymaps[1], "<K247> = 255;") || strings.Contains(keymaps[1], "<K248>") {
-		t.Error("the first extra keymap does not hold exactly 247")
+	if !strings.Contains(keymaps[1], "<K48> = 61;") || strings.Contains(keymaps[1], "<K49>") {
+		t.Error("the first extra keymap does not hold exactly 48")
+	}
+	// Never on a key that does something: Escape, BackSpace, Tab, Return, the
+	// modifiers, Caps Lock and up (space, the function keys, the arrows).
+	for _, k := range keysSent(f, v.keyboard) {
+		if c := k[0]; c == 1 || c == 14 || c == 15 || c == 28 || c == 29 || c == 42 || (c > 53 && c != keySpare) {
+			t.Fatalf("a character was typed on evdev key %d", c)
+		}
 	}
 	if len(keysSent(f, v.keyboard)) != 600 {
 		t.Errorf("%d key events, want 600", len(keysSent(f, v.keyboard)))
@@ -196,7 +203,7 @@ func TestKeys(t *testing.T) {
 		{29, 1}, {31, 1}, {31, 0}, {29, 0}, // ctrl+s
 		{28, 1}, {28, 0}, // Return
 		{29, 1}, {42, 1}, {20, 1}, {20, 0}, {42, 0}, {29, 0}, // ctrl+shift+t
-		{1, 1}, {1, 0}, // XF86AudioPlay, on a keymap of its own
+		{86, 1}, {86, 0}, // XF86AudioPlay, on a keymap of its own
 	}
 	if got := keysSent(f, v.keyboard); !reflect.DeepEqual(got, want) {
 		t.Errorf("keys =\n%v\nwant\n%v", got, want)

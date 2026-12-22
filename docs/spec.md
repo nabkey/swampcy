@@ -87,7 +87,9 @@ no session of its own and serves nothing on the network.
 - `wait` MUST wait `ms` (at most 30000). `wait_for` MUST look every 250 ms for a widget
   matching `name` and `role` as `find_elements` does, or with `title` for a window whose title
   or app contains it, until one is there (or with `gone`, until none is), and MUST return a
-  tool error after `timeout_ms` (default 5000, at most 60000).
+  tool error after `timeout_ms` (default 5000, at most 60000). With `gone`, a widget MUST NOT
+  be taken to be gone when an app did not answer or its tree was too large to search whole, or
+  when the window named has no accessibility tree; one whose window has closed is gone.
 - `batch` MUST run its actions (1 to 25, any tool but `batch` and `replay`) in order, checking
   each one's arguments against that tool's schema, pausing 80 ms after one that acts, and
   MUST stop at the first that fails, returning what ran, the failure, and how many did not run.
@@ -116,14 +118,18 @@ no session of its own and serves nothing on the network.
 - `type` MUST type on swampcy's own virtual keyboard, so that the text lands on its seat. A
   character on the US keymap MUST be typed as that key, with Shift when it needs it, unless
   a modifier is held. Any other text MUST be typed by giving the keyboard a keymap that holds
-  exactly the characters needed, at most 247 to a keymap (xkb's keycodes 9 to 255), with no
-  modifiers set, and then the US keymap back with the modifiers held restored. Newline and
+  exactly the characters needed, with no
+  modifiers set, and then the US keymap back with the modifiers held restored. That keymap MUST
+  put characters only on keys that type one on a US keyboard and on evdev key 86, so at most
+  48 to a keymap, and Return and Tab on their own keys: Chrome takes a character on Escape's
+  key for Escape. Newline and
   carriage return MUST be typed as Return and tab as Tab; any other control character MUST be
   refused. `-type-delay` (default 2 ms) is the pause after each character.
 - `key` MUST accept space-separated combinations of modifiers (`ctrl`, `shift`, `alt`,
   `super`, `altgr` and their aliases) and one key each, map common names (Enter, Esc,
-  PageDown, punctuation) to XKB keysyms, pass unknown names through as keysyms, and refuse an
-  unknown modifier. A key on the US keymap MUST be pressed with its modifier keys held around
+  PageDown) to XKB keysyms, take any single character as the key that types it (`?`, `A`,
+  `é`; with modifiers, a letter's case is ignored), pass unknown names through as keysyms, and
+  refuse an unknown modifier. A key on the US keymap MUST be pressed with its modifier keys held around
   it. Any other keysym MUST be pressed on a keymap of its own with the modifiers sent as a
   mask, and the US keymap given back. A keysym name MUST be refused unless it is 1 to 64
   letters, digits and underscores, since it is written into a keymap.
@@ -247,7 +253,9 @@ no session of its own and serves nothing on the network.
   when the connection drops. Every D-Bus call MUST have a timeout, so a hung app cannot hang a
   tool.
 - When a window's application is not yet on the accessibility bus, swampcy SHOULD keep
-  looking for about three seconds: apps register a moment after their window appears.
+  looking for about three seconds from when it first looked: apps register a moment after
+  their window appears, and a window that never does, such as a terminal's, is waited for once.
+  `find_elements` MUST search the other windows first, and wait only when nothing in them matches.
 - A sway window's AT-SPI frame MUST be found by matching the application's D-Bus connection's
   process id to the window's, then the frame's name to the window's title. When no process
   matches, a frame whose name is the window's title MAY be used if it is the only one.
@@ -288,6 +296,11 @@ no session of its own and serves nothing on the network.
   doDefault, toggle, jump, open, select, switch that the element offers. An element with
   none of them whose parent has the Selection interface MUST be selected through it. With
   `pointer`, or failing those, it MUST click the centre of the element's current bounds.
+- Before the pointer clicks an element, or the wheel turns to bring one into view, a window
+  that is not visible (behind another tab, or on another workspace) MUST be focused and waited
+  for. The click MUST be refused when the window is on another output, when another window is
+  drawn over the point, or when the point is outside its window and the app, asked to scroll
+  to it, did not bring it in.
 - After performing a `click` action in an application whose `ToolkitName` is GTK,
   `click_element` MUST wait 300 ms before it returns, holding the input lock, so that the
   click has landed and the next action cannot fall inside GTK's activation.

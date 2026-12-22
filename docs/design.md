@@ -119,10 +119,16 @@ given. That had two costs:
 
 So swampcy types on its own keyboard. A character on the US keymap is typed as that key,
 with Shift when it needs it. Anything else (accented letters, CJK, emoji, symbols) is typed
-by giving the keyboard, for the moment, a keymap that holds exactly the characters needed, up
-to 247 a keymap (xkb's keycodes 9 to 255), then the US keymap back with the held modifiers
-restored. This is what wtype does, on a keyboard that never goes away. Keysym names are
+by giving the keyboard, for the moment, a keymap that holds exactly the characters needed,
+then the US keymap back with the held modifiers restored. This is what wtype does, on a keyboard that never goes away. Keysym names are
 limited to letters, digits and underscores before they are written into a keymap.
+
+Which keys the characters go on matters. They were put on xkb's keycodes from 9 up, as wtype
+does, and the first of those is Escape's. An app is told the key as well as the character, and
+Chrome goes by the key for some: `é` typed alone was taken for Escape and lost, `日本語`
+arrived as `本語`, and a text with 60 different characters pressed F1 to F10. So characters go
+only on keys that type one on a US keyboard, 48 to a keymap, and a longer alphabet takes more
+swaps.
 
 The cost: a keymap swap reaches every app on the seat. GTK and Chrome take it; an app that
 rebuilds expensive state on every keymap could notice.
@@ -205,6 +211,12 @@ went from about 9,600 tokens to about 3,800. `launch` also sets
 `org.a11y.Status.IsEnabled` on at start. Apps started another way may have no tree.
 
 Every D-Bus call has a timeout, so a hung app cannot hang a tool.
+
+A click by the pointer goes to whatever is drawn at the point, and the example config shows one
+window at a time, the rest as tabs behind it. An element of a window behind has bounds like any
+other, so clicking there once pressed something in the app in front, and `set_text` as a person
+typed over it. The element's window is now brought forward first, and a click that would still
+land in another window is refused.
 
 ## Acting as a person
 

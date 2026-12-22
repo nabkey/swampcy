@@ -401,9 +401,8 @@ func (v *VirtualInput) Strokes(ctx context.Context, strokes []Stroke) error {
 
 // keySpare is the key a character with no key of its own is typed on: evdev's
 // KEY_102ND, the extra key beside left Shift on keyboards outside the US, which
-// types a character there and is no app's shortcut. Not the first keycode, as
-// bulk typing uses: that is Escape, and a page that watches for the Escape key
-// would see it go down with the character. Not KEY_UNKNOWN either: Chrome
+// types a character there and is no app's shortcut. Not a key
+// that does something (see slotCodes). Not KEY_UNKNOWN either: Chrome
 // drops a character typed on that.
 const keySpare = 86
 
@@ -557,8 +556,29 @@ func (v *VirtualInput) tapUS(k usKey, mods []uint32, delay time.Duration) error 
 	return nil
 }
 
-// keymapSlots is how many keysyms one extra keymap holds: xkb keycodes 9 to 255.
-const keymapSlots = 247
+// slotCodes are the evdev keys an extra keymap puts its keysyms on: keySpare, then
+// the keys that type a character on a US keyboard. An app is told the key as well
+// as what it types, and Chrome goes by the key for some: a character on Escape's
+// was taken for Escape and lost, and one on F5's reloaded the page. So no
+// character goes on a key that does something.
+var slotCodes = func() []uint32 {
+	codes := []uint32{keySpare}
+	for _, r := range [][2]uint32{{2, 13}, {16, 27}, {30, 41}, {43, 53}} {
+		for c := r[0]; c <= r[1]; c++ {
+			codes = append(codes, c)
+		}
+	}
+	return codes
+}()
+
+// ownCodes are the keysyms that do belong on a key that does something: their own.
+var ownCodes = map[string]uint32{"Return": 28, "Tab": 15}
+
+// slot is a keysym and the evdev key it is on in an extra keymap.
+type slot struct {
+	sym  string
+	code uint32
+}
 
 // typeOnKeymap types syms, each a press and release, with the modifier mask mods
 // set, on keymaps that hold them, then gives the keyboard the US keymap and the
@@ -573,19 +593,25 @@ func (v *VirtualInput) typeOnKeymap(syms []string, mods uint32, delay time.Durat
 		}
 	}()
 	for len(syms) > 0 {
-		code := map[string]uint32{} // evdev keycode: xkb's less 8
-		var order []string
-		n := 0
+		code := map[string]uint32{}
+		var slots []slot
+		n, used := 0, 0
 		for ; n < len(syms); n++ {
-			if _, ok := code[syms[n]]; !ok {
-				if len(order) == keymapSlots {
+			if _, ok := code[syms[n]]; ok {
+				continue
+			}
+			c, own := ownCodes[syms[n]]
+			if !own {
+				if used == len(slotCodes) {
 					break
 				}
-				order = append(order, syms[n])
-				code[syms[n]] = uint32(len(order))
+				c = slotCodes[used]
+				used++
 			}
+			slots = append(slots, slot{syms[n], c})
+			code[syms[n]] = c
 		}
-		if err := v.setKeymap(extraKeymap(order)); err != nil {
+		if err := v.setKeymap(extraKeymap(slots)); err != nil {
 			return err
 		}
 		if err := v.w.send(v.keyboard, vkModifiers, nil, mods, uint32(0), uint32(0), uint32(0)); err != nil {
@@ -606,16 +632,16 @@ func (v *VirtualInput) typeOnKeymap(syms []string, mods uint32, delay time.Durat
 	return nil
 }
 
-// extraKeymap is a keymap holding syms, the first at xkb keycode 9 (evdev 1).
-func extraKeymap(syms []string) string {
+// extraKeymap is a keymap holding only slots. xkb's keycodes are evdev's plus 8.
+func extraKeymap(slots []slot) string {
 	var b strings.Builder
 	b.WriteString("xkb_keymap {\n\txkb_keycodes \"swampcy\" {\n\t\tminimum = 8;\n\t\tmaximum = 255;\n")
-	for i := range syms {
-		fmt.Fprintf(&b, "\t\t<K%d> = %d;\n", i+1, i+9)
+	for i, s := range slots {
+		fmt.Fprintf(&b, "\t\t<K%d> = %d;\n", i+1, s.code+8)
 	}
 	b.WriteString("\t};\n\txkb_types \"swampcy\" { include \"complete\" };\n\txkb_compat \"swampcy\" { include \"complete\" };\n\txkb_symbols \"swampcy\" {\n")
-	for i, sym := range syms {
-		fmt.Fprintf(&b, "\t\tkey <K%d> { [ %s ] };\n", i+1, sym)
+	for i, s := range slots {
+		fmt.Fprintf(&b, "\t\tkey <K%d> { [ %s ] };\n", i+1, s.sym)
 	}
 	b.WriteString("\t};\n};\n")
 	return b.String()
@@ -674,18 +700,20 @@ var usKeys = func() map[rune]usKey {
 	return m
 }()
 
+// punct names the keysyms of the characters that are not named for themselves.
+var punct = map[rune]string{
+	'-': "minus", '=': "equal", '[': "bracketleft", ']': "bracketright", ';': "semicolon",
+	'\'': "apostrophe", '`': "grave", '\\': "backslash", ',': "comma", '.': "period", '/': "slash",
+	' ': "space", '!': "exclam", '@': "at", '#': "numbersign", '$': "dollar", '%': "percent",
+	'^': "asciicircum", '&': "ampersand", '*': "asterisk", '(': "parenleft", ')': "parenright",
+	'_': "underscore", '+': "plus", '{': "braceleft", '}': "braceright", ':': "colon",
+	'"': "quotedbl", '~': "asciitilde", '|': "bar", '<': "less", '>': "greater", '?': "question",
+	'\n': "Return", '\t': "Tab",
+}
+
 // usKeysyms maps keysym names to their key on a US keyboard: the characters'
 // names (a, A, comma, plus) and the keys that type none.
 var usKeysyms = func() map[string]usKey {
-	punct := map[rune]string{
-		'-': "minus", '=': "equal", '[': "bracketleft", ']': "bracketright", ';': "semicolon",
-		'\'': "apostrophe", '`': "grave", '\\': "backslash", ',': "comma", '.': "period", '/': "slash",
-		' ': "space", '!': "exclam", '@': "at", '#': "numbersign", '$': "dollar", '%': "percent",
-		'^': "asciicircum", '&': "ampersand", '*': "asterisk", '(': "parenleft", ')': "parenright",
-		'_': "underscore", '+': "plus", '{': "braceleft", '}': "braceright", ':': "colon",
-		'"': "quotedbl", '~': "asciitilde", '|': "bar", '<': "less", '>': "greater", '?': "question",
-		'\n': "Return", '\t': "Tab",
-	}
 	m := map[string]usKey{}
 	for c, k := range usKeys {
 		if name, ok := punct[c]; ok {
