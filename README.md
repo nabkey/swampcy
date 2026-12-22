@@ -95,7 +95,7 @@ long edge (`-max-edge`); swampcy converts them to the screen's.
 
 `swampcy web` serves the desktop to a browser, phone included: the screen as AV1 or H.264 over
 WebRTC, encoded only when something on it changes, and your pointer, touch and keyboard sent
-back. With a second output and seat in sway's config it also gives you a desktop of your own
+back. Copy and paste work between your device and the desktop, as text. With a second output and seat in sway's config it also gives you a desktop of your own
 beside the agents', and windows can move between the two. The page also sends files to the
 machine and gets them back, from one directory (`-files`, default `~/Downloads/swampcy`).
 

@@ -85,9 +85,16 @@ type Server struct {
 	// as long as the connection that set it.
 	clipMu sync.Mutex
 	clips  map[bool]*desktop.Clipboard
-	live   *desktop.Live
-	api    *webrtc.API
-	udp    net.PacketConn
+	// oneSeat says that the owner's clipboard is the first seat's, there being no other.
+	oneSeat bool
+	// last is the text the owner last copied or pasted. behind says that the first
+	// seat's clipboard has yet to get it, and theirs that an agent has copied there since.
+	last           string
+	behind, theirs bool
+
+	live *desktop.Live
+	api  *webrtc.API
+	udp  net.PacketConn
 
 	// estimators hands each new peer connection's bandwidth estimator to the
 	// session that created it; newPeer serialises creation so they pair up.
@@ -275,6 +282,8 @@ type message struct {
 	MaxZoom float64 `json:"maxZoom,omitempty"`
 	// Files, in the answer, says that the page can send and get files.
 	Files bool `json:"files,omitempty"`
+	// Text, in a clipboard message, is what was copied on the desktop.
+	Text string `json:"text,omitempty"`
 }
 
 // windowInfo is one window, for moving between the desktops.
@@ -319,7 +328,7 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request) {
 		fail(errors.New("expected an offer"))
 		return
 	}
-	sess, answer, err := s.start(offer)
+	sess, answer, err := s.start(offer, func(m message) { _ = send(m) })
 	if err != nil {
 		fail(err)
 		return

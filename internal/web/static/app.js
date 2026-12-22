@@ -19,7 +19,7 @@ const keysEl = $('keys');
 const kbd = $('kbd');
 const btn = {
   kbd: $('b-kbd'), fit: $('b-fit'), drag: $('b-drag'), keys: $('b-keys'),
-  stats: $('b-stats'), more: $('b-more'), paste: $('b-paste'), desk: $('b-desk'), wins: $('b-wins'), apps: $('b-apps'), zoom: $('b-zoom'), files: $('b-files'),
+  stats: $('b-stats'), more: $('b-more'), copy: $('b-copy'), paste: $('b-paste'), desk: $('b-desk'), wins: $('b-wins'), apps: $('b-apps'), zoom: $('b-zoom'), files: $('b-files'),
 };
 const chooser = $('chooser');
 const winsEl = $('wins');
@@ -29,6 +29,8 @@ const pick = $('pick');
 // The page's own panels and buttons over the stage, whose input is not the desktop's.
 const onUI = (e) => !!e.target.closest?.('#fit, #chooser, #wins, #apps, #files');
 
+// On a Mac ⌘C and ⌘V are the clipboard's and Ctrl is the desktop's; elsewhere Ctrl is both.
+const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform);
 const coarse = matchMedia('(pointer: coarse)').matches;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -164,20 +166,73 @@ function sendText(s) {
 // The viewer's clipboard, pasted on the desktop as a clipboard: the server
 // makes it the selection of the seat the keys go to and presses Ctrl+V there, so the
 // app pastes it whole, newlines included. One message, so at most what the data
-// channel carries.
-function sendPaste(s) {
-  if (!s) return;
+// channel carries. With chord, the shortcut pressed is the one pressed here, Ctrl+V or
+// with chord.shift Ctrl+Shift+V, not the one the server would choose for the app. With no
+// text, the app pastes what the desktop's own clipboard has.
+function sendPaste(s, chord = null) {
   const t = enc.encode(s);
   const max = (pc?.sctp?.maxMessageSize || 65535) - 1;
   if (t.length > max) {
     notice(`too long to paste: ${Math.ceil(t.length / 1024)} KB, and the most is ${Math.floor(max / 1024)} KB`);
     return;
   }
-  const b = new Uint8Array(t.length + 1);
-  b[0] = 0x07;
-  b.set(t, 1);
+  const head = chord ? [0x09, chord.shift ? 1 : 0] : [0x07];
+  const b = new Uint8Array(t.length + head.length);
+  b.set(head);
+  b.set(t, head.length);
   send(b.buffer);
 }
+
+// Copying out of the desktop: ask the server for the text, which comes back over the
+// WebSocket, and put it on this device's clipboard. The browser allows that only
+// while it handles a click or a key, so the write starts now, with the text promised.
+const COPY_THERE = 0; // what is on the desktop's clipboard already
+const COPY_PRESS = 1; // press the app's copy shortcut first
+const COPY_CTRL_C = 2; // press Ctrl+C, whatever it does there, and Ctrl+Shift+C, and Ctrl+X
+const COPY_CTRL_SHIFT_C = 3;
+const COPY_CUT = 4;
+let copying = null; // the copy waited for: { id, resolve, reject }
+let copyId = 0;
+function askCopy(how) {
+  copying?.reject(new Error('')); // a newer one takes its place, silently
+  copyId = (copyId % 255) + 1;
+  const mine = { id: copyId };
+  const text = new Promise((resolve, reject) => Object.assign(mine, { resolve, reject }));
+  copying = mine;
+  setTimeout(() => mine.reject(new Error('the desktop did not answer')), 6000);
+  send(new Uint8Array([0x08, how, copyId]).buffer);
+  let wrote = null;
+  try {
+    wrote = navigator.clipboard.write([
+      new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) }),
+    ]);
+    wrote.catch(() => {}); // looked at below, once there is text
+  } catch {
+    /* no ClipboardItem, or none that takes a promise */
+  }
+  text.then(
+    async (t) => {
+      try {
+        await (wrote || Promise.reject()).catch(() => navigator.clipboard.writeText(t));
+        if (how === COPY_THERE) notice('copied');
+      } catch (err) {
+        notice(`could not write your clipboard: ${err?.message || 'the browser refused'}`);
+      }
+    },
+    (err) => err.message && notice(err.message),
+  );
+}
+function copyAnswered(m) {
+  if (copying?.id !== m.id) return;
+  if (m.text) copying.resolve(m.text);
+  else copying.reject(new Error(m.message || ''));
+  copying = null;
+}
+// Whether the latest thing copied was copied on the desktop, so that a paste there is of
+// its own clipboard, whole: pictures and formatting too. Leaving the page ends it, since
+// something may be copied elsewhere meanwhile.
+let desktopNewer = false;
+window.addEventListener('blur', () => (desktopNewer = false));
 function sendRelease() {
   send(new Uint8Array([0x06]).buffer);
 }
@@ -592,7 +647,15 @@ function onKey(e) {
     // The phone's (or an iPad's hardware) keyboard: characters come through beforeinput;
     // here only keys that type nothing, and shortcuts.
     if (!down || MODIFIER_CODES.has(e.code) || !code) return;
-    if (isPasteKey(e)) return; // the browser pastes into the textarea: beforeinput has it
+    if (isPasteKey(e)) {
+      beginPaste(e); // the browser pastes into the textarea: beforeinput has it
+      return;
+    }
+    if (copyKey(e)) {
+      e.preventDefault();
+      if (!e.repeat) askCopy(copyKey(e));
+      return;
+    }
     const shortcut = e.ctrlKey || e.altKey || e.metaKey;
     if (!shortcut && e.key.length === 1) return;
     e.preventDefault();
@@ -600,17 +663,23 @@ function onKey(e) {
     return;
   }
   if (e.target.closest?.('#bar, #keys') && (e.code === 'Enter' || e.code === 'Space')) return;
-  if (down && isPasteKey(e)) {
-    // ⌘ is let go on the desktop (the remote saw it go down), and V never reaches it.
-    for (const k of ['MetaLeft', 'MetaRight']) {
+  if (down && (isPasteKey(e) || copyKey(e))) {
+    // The modifiers are let go on the desktop (it saw them go down), and the letter
+    // never reaches it: the server presses the shortcut there.
+    for (const k of ['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight']) {
       const c = KEYCODES[k];
       if (pressed.delete(c)) {
         sendKey(c, false);
         synthetic.delete(c);
       }
     }
-    pasteHere();
-    return; // not prevented: the browser's paste is the point
+    if (isPasteKey(e)) {
+      beginPaste(e); // not always prevented: the browser's paste is the point
+      return;
+    }
+    e.preventDefault();
+    if (!e.repeat) askCopy(copyKey(e));
+    return;
   }
   if (!code) return;
   e.preventDefault();
@@ -631,26 +700,56 @@ function onKey(e) {
     if (!MODIFIER_CODES.has(e.code)) releaseSynthetic();
   }
 }
-// ⌘V pastes the viewer's clipboard; Ctrl+V still goes to the desktop as keys.
-// pasteHere moves focus to the hidden textarea before the browser acts on the key, so
+// The clipboard's shortcuts, which the server presses on the desktop. ⌘C and ⌘V are the
+// app's own copy and paste, whatever keys those are. Ctrl's are pressed as they were here,
+// Shift and all, since in a terminal Ctrl+C has to go on interrupting; what they copy comes
+// here too. Ctrl+V pastes this device's clipboard, but on a Mac the desktop's.
+// beginPaste moves focus to the hidden textarea before the browser acts on the key, so
 // its paste lands there, where beforeinput reads it as it does the phone's: the page
 // never asks for clipboard permission. Focus goes back as soon as it has.
-const isPasteKey = (e) => e.code === 'KeyV' && e.metaKey && !e.ctrlKey && !e.altKey;
-let pasteFocused = false;
-let pasteTimer = 0;
-function pasteHere() {
-  if (document.activeElement === kbd) return;
-  pasteFocused = true;
-  kbd.focus({ preventScroll: true });
-  clearTimeout(pasteTimer);
-  pasteTimer = setTimeout(endPaste, 500); // nothing to paste (an image, say): give focus back anyway
+const isPasteKey = (e) => e.code === 'KeyV' && !e.altKey && e.metaKey !== e.ctrlKey;
+function copyKey(e) {
+  if (e.altKey || e.metaKey === e.ctrlKey) return 0;
+  if (e.code === 'KeyX') return e.ctrlKey && !e.shiftKey ? COPY_CUT : 0;
+  if (e.code !== 'KeyC') return 0;
+  if (e.metaKey) return e.shiftKey ? 0 : COPY_PRESS;
+  return e.shiftKey ? COPY_CTRL_SHIFT_C : COPY_CTRL_C;
 }
-function endPaste() {
+let pasteFocused = false;
+let pasteChord = null; // the shortcut to press for the paste under way, when it is Ctrl's
+let pasteTimer = 0;
+function beginPaste(e) {
+  const chord = e.metaKey ? null : { shift: e.shiftKey };
+  if (desktopNewer || (chord && isMac)) {
+    e.preventDefault();
+    sendPaste('', chord);
+    return;
+  }
+  pasteChord = chord;
+  if (document.activeElement !== kbd) {
+    pasteFocused = true;
+    kbd.focus({ preventScroll: true });
+  }
   clearTimeout(pasteTimer);
+  pasteTimer = setTimeout(endPaste, 500, ''); // the browser had nothing to paste
+}
+// The browser's paste has come, with text or without (a picture, say). Without, Ctrl+V is
+// still a key pressed on the desktop.
+function endPaste(text) {
+  clearTimeout(pasteTimer);
+  const chord = pasteChord;
+  pasteChord = null;
+  if (text || chord) sendPaste(text, chord);
   if (!pasteFocused) return;
   pasteFocused = false;
   kbd.blur();
 }
+kbd.addEventListener('paste', (e) => {
+  if (!e.clipboardData?.getData('text/plain')) {
+    e.preventDefault();
+    endPaste('');
+  }
+});
 window.addEventListener('keydown', onKey, true);
 window.addEventListener('keyup', onKey, true);
 
@@ -678,11 +777,10 @@ kbd.addEventListener(
         typeText(e.data ?? e.dataTransfer?.getData('text/plain') ?? '');
         break;
       case 'insertFromPaste':
-        // A paste (the phone keyboard's, or ⌘V routed here by pasteHere) goes over
-        // as the clipboard, not as typing.
+        // A paste (the phone keyboard's, or a shortcut routed here by beginPaste) goes
+        // over as the clipboard, not as typing.
         consumeSticky();
-        sendPaste(e.dataTransfer?.getData('text/plain') ?? e.data ?? '');
-        if (pasteFocused) endPaste();
+        endPaste(e.dataTransfer?.getData('text/plain') ?? e.data ?? '');
         break;
       case 'deleteContentBackward':
       case 'deleteWordBackward':
@@ -740,6 +838,8 @@ keysEl.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.mod) tapSticky(b.dataset.mod);
+  else if (b.dataset.combo && b.dataset.key === '46') askCopy(COPY_CTRL_C);
+  else if (b.dataset.combo && b.dataset.key === '47') sendPaste('', { shift: false });
   else if (b.dataset.key) combo(Number(b.dataset.key), { [b.dataset.combo || 'none']: true });
   if (kbdOpen) kbd.focus({ preventScroll: true });
 });
@@ -748,6 +848,10 @@ btn.kbd.addEventListener('click', () => {
   if (kbdOpen) kbd.blur();
   else kbd.focus({ preventScroll: true });
 });
+// The toolbar's copy is of what is on the desktop's clipboard already, whatever put it
+// there: it presses nothing, so it is safe in a terminal.
+btn.copy.hidden = !navigator.clipboard?.writeText;
+btn.copy.addEventListener('click', () => askCopy(COPY_THERE));
 // The toolbar's paste, for the phone (whose keyboard has no ⌘V): the browser asks
 // before handing over the clipboard (iOS shows its Paste bubble).
 btn.paste.hidden = !navigator.clipboard?.readText;
@@ -1266,6 +1370,10 @@ async function onSignal(id, data) {
     renderWins(m.windows || []);
   } else if (m.type === 'apps') {
     renderApps(m.apps || []);
+  } else if (m.type === 'clipboard') {
+    copyAnswered(m);
+  } else if (m.type === 'copied') {
+    desktopNewer = document.hasFocus();
   } else if (m.type === 'notice') {
     notice(m.message || '');
   } else if (m.type === 'error') {

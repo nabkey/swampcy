@@ -86,6 +86,7 @@ type fixed float64 // wl_fixed_t, 24.8
 type wlConn struct {
 	c      *net.UnixConn
 	wmu    sync.Mutex // one request on the socket at a time
+	order  sync.Mutex // held from taking an id to sending it: they must arrive in order
 	mu     sync.Mutex // ids, globals, callbacks
 	nextID uint32
 
@@ -312,12 +313,15 @@ func wireString(b []byte) (string, []byte) {
 // roundtrip waits until the compositor has handled every request sent so far,
 // which is when a protocol error from one of them would have arrived.
 func (w *wlConn) roundtrip() error {
+	w.order.Lock()
 	w.mu.Lock()
 	cb := w.newID()
 	ch := make(chan struct{})
 	w.done[cb] = ch
 	w.mu.Unlock()
-	if err := w.send(wlDisplayID, wlDisplaySync, nil, cb); err != nil {
+	err := w.send(wlDisplayID, wlDisplaySync, nil, cb)
+	w.order.Unlock()
+	if err != nil {
 		return err
 	}
 	select {
@@ -345,11 +349,16 @@ func (w *wlConn) bindVersion(iface string, maxVersion uint32) (uint32, uint32, e
 	if len(gs) == 0 {
 		return 0, 0, fmt.Errorf("the compositor does not offer %s", iface)
 	}
-	return w.bindGlobal(iface, gs[0], maxVersion)
+	return w.bindGlobal(iface, gs[0], maxVersion, nil)
 }
 
-func (w *wlConn) bindGlobal(iface string, g wlGlobal, maxVersion uint32) (uint32, uint32, error) {
+// bindGlobal binds g, its events routed to h (nil for none) from before the request
+// is sent: a compositor answers a bind at once, with the name of a seat, say.
+func (w *wlConn) bindGlobal(iface string, g wlGlobal, maxVersion uint32, h func(id uint32, opcode uint16, body []byte)) (uint32, uint32, error) {
 	id := w.alloc()
+	if h != nil {
+		w.handle(id, func(opcode uint16, body []byte) { h(id, opcode, body) })
+	}
 	v := min(g.version, maxVersion)
 	// The registry is object 2, the first id dialWayland allocated.
 	return id, v, w.send(2, wlRegistryBind, nil, g.name, iface, v, id)
@@ -377,7 +386,7 @@ func (w *wlConn) bindNamed(iface, want string, maxVersion uint32) (uint32, error
 		return 0, fmt.Errorf("the compositor does not offer %s", iface)
 	}
 	if want == "" {
-		id, _, err := w.bindGlobal(iface, gs[0], maxVersion)
+		id, _, err := w.bindGlobal(iface, gs[0], maxVersion, nil)
 		return id, err
 	}
 	ev := nameEvents[iface]
@@ -388,12 +397,7 @@ func (w *wlConn) bindNamed(iface, want string, maxVersion uint32) (uint32, error
 		if g.version < ev.since {
 			continue
 		}
-		id, _, err := w.bindGlobal(iface, g, max(maxVersion, ev.since))
-		if err != nil {
-			return 0, err
-		}
-		ids = append(ids, id)
-		w.handle(id, func(op uint16, body []byte) {
+		id, _, err := w.bindGlobal(iface, g, max(maxVersion, ev.since), func(id uint32, op uint16, body []byte) {
 			if op == ev.opcode {
 				name, _ := wireString(body)
 				mu.Lock()
@@ -401,6 +405,10 @@ func (w *wlConn) bindNamed(iface, want string, maxVersion uint32) (uint32, error
 				mu.Unlock()
 			}
 		})
+		if err != nil {
+			return 0, err
+		}
+		ids = append(ids, id)
 	}
 	err := w.roundtrip()
 	var seen []string

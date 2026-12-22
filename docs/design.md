@@ -24,7 +24,7 @@ the design has known limits.
 - [Opening apps on your desktop](#opening-apps-on-your-desktop)
 - [Zoom](#zoom)
 - [Single-seat apps through seat0](#single-seat-apps-through-seat0)
-- [Pasting the viewer's clipboard](#pasting-the-viewers-clipboard)
+- [The clipboard, both ways](#the-clipboard-both-ways)
 - [Files to and from the desktop](#files-to-and-from-the-desktop)
 - [Replays](#replays)
 - [Signing a browser in](#signing-a-browser-in)
@@ -589,7 +589,7 @@ Two smaller fixes came with it: a press waits 20 ms after its move (GTK 4 ignore
 with no time before it), and the page counts a touch as a tap up to 16 CSS pixels of drift,
 since a fingertip rolls further than 10 as it lifts.
 
-## Pasting the viewer's clipboard
+## The clipboard, both ways
 
 The page first pasted by typing the text on the virtual keyboard. Typing turns every newline
 into an Enter press, so a chat app sent a multi-line paste as several messages, and long text
@@ -598,7 +598,7 @@ typed slowly. On a desktop browser ⌘V reached the remote as Super+V and pasted
 A Wayland clipboard is a selection some client offers; an app that pastes gets a pipe to read
 it from. wlroots' data-control protocol (`zwlr_data_control_manager_v1`) lets a client with no
 window set a seat's selection. So a paste is its own message: `swampcy web` makes the text the
-selection of the seat the keys go to (seat0 for a single-seat app, yours otherwise), and only
+selection of the seat the shortcut goes through (below), and only
 once the compositor has it presses Ctrl+V there. If the selection cannot be set nothing is
 pressed, since Ctrl+V would paste whatever was there before. A selection lasts only as long
 as the connection that set it, so the server holds one clipboard connection per seat for its
@@ -608,10 +608,36 @@ On ⌘V the page lets the browser paste into a hidden textarea and reads the tex
 keyboard path never asks for clipboard permission. A paste button uses
 `navigator.clipboard.readText()`, and the browser asks first.
 
-Limits: text only; one data-channel message, about 64 KB, refused rather than split; no copy
-back out of the desktop. What you paste stays in that seat's clipboard until something
-replaces it. On seat0 that is the agents' seat, so an agent can read the last thing you pasted
-into Chrome. Do not paste a secret there and leave an agent working on the desktop.
+**Copying out.** On ⌘C the server presses the app's copy shortcut, waits for the seat's next
+selection and sends its text to the page. It waits for a new one, so a shortcut that copied
+nothing never hands over old text as if it had. A browser lets a page write the clipboard only
+while it handles a click or a key, so the page starts the write at once, with the text promised.
+The copy button presses nothing: it sends what is on the desktop's clipboard already. An
+agent's copy never reaches your device unless you press that button.
+
+**Which keys.** In a terminal Ctrl+C interrupts, so ⌘C and ⌘V press Ctrl+Shift+C and V in the
+terminals swampcy knows by app ID. Ctrl's own shortcuts are pressed as you pressed them, Shift
+and all: vim keeps its Ctrl+V, and Ctrl+C still interrupts. What they copy comes to your device
+too. Off a Mac, Ctrl+V pastes your device's clipboard.
+
+**Which clipboard is newer.** After you copy on the desktop and stay on the page, a paste there
+is of the desktop's own clipboard, so pictures and formatting survive. Once the page loses
+focus you may have copied something elsewhere, which it cannot see, so the next paste is of your
+device's. A copy off your device that has no text pastes the desktop's.
+
+**Two seats, two clipboards.** Each seat has its own, and GTK (Firefox too) uses only the first
+seat's, whichever seat the keys came from; sway then drops its copy, since seat0 never touched
+the app. So the server sends clipboard shortcuts through seat0 to every app but terminals,
+lending it seat0's focus as [for Chrome](#single-seat-apps-through-seat0). What you copy on
+one seat is carried to the other: from seat0 at once, and to seat0 when you next use an app
+there, so it does not take the agents' clipboard before it must. What the agents copy is not
+carried, and your paste puts your own text back first. swampcy marks the selections it sets
+with a MIME type of its own, to tell them from an app's.
+
+Limits: text only between your device and the desktop. A paste is one data-channel message,
+about 64 KB, refused rather than split; a copy is under 1 MB. Text you paste or copy
+reaches seat0, the agents' seat, where an agent can read it. Do not paste a secret there and
+leave an agent working on the desktop.
 
 ## Files to and from the desktop
 
@@ -734,7 +760,11 @@ on a machine anyone else can reach.
 - **`find_text` misreads some letters**, small ones most, and sees only what is on the screen.
 - **`expect_window` does not know menus**: sway does not list them, so one is taken for the
   window under it.
-- **Paste is text only, at most one data-channel message, and one way.** ⌘V also presses and
-  releases Super on the remote, because the page sends ⌘ before it knows V will follow.
+- **The clipboard between your device and the desktop is text only**, a paste at most one
+  data-channel message. ⌘C and ⌘V also press and release Super on the remote, because the page
+  sends ⌘ before it knows what will follow.
+- **Copy and Paste in a GTK app's menu do not work on the owner's seat**: only the shortcuts
+  go through seat0. Adding the app to `-single-seat-apps` sends all its input there.
+- **An agent that copies while you are using an app through seat0 is taken for you.**
 - **Restarting sway closes every app on both desktops.**
 - **sway only.** Another compositor would need its own seat, output and input handling.
