@@ -484,7 +484,10 @@ decoder (iPhone 15 Pro and later, M3 Macs and later); Apple has no software AV1 
   accepts it. x264 came last of the H.264 encoders on this content.
 
 Both libraries are loaded at run time through purego, so the build stays `CGO_ENABLED=0` and
-cross-compiles. The price is calling C structs through hand-checked offsets. Each encoder
+cross-compiles. The price is calling C structs through offsets. `go generate ./internal/codec`
+writes them: `internal/codec/gen` downloads the headers of each library release it lists and
+asks a C compiler, and stops if a number differs between releases. The result is committed, so
+only whoever runs it needs a compiler. To support a new release, add it to `gen/libs.go`. Each encoder
 reads the library's defaults back at the offsets it uses before encoding, and refuses to
 encode when they do not match; a library update that changes a layout fails loudly rather
 than encoding garbage. Check the log after upgrading libaom or OpenH264.
@@ -729,8 +732,8 @@ on a machine anyone else can reach.
 - **Tool inputs may be logged by the MCP client.** swampcy logs no tool arguments, but a
   client that logs tool inputs will record the text of `type` and `set_text`, which may be
   typed into a signed-in browser.
-- **Software encoding through hand-checked C struct offsets.** A library update that moves a
-  layout makes swampcy refuse to encode until it is updated.
+- **Software encoding through generated C struct offsets.** A library update that moves a
+  layout makes swampcy refuse to encode until they are generated again.
 - **Keymap swaps reach every app on the seat** when typing characters off the US keymap.
 - **Chrome turns a typed character beyond U+FFFF into another**: `type` of 😀 (U+1F600)
   leaves U+F600 in a Chrome field, as a person or not. Paste such text.

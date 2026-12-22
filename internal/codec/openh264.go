@@ -17,12 +17,11 @@ import (
 // OpenH264 is Cisco's H.264 encoder, a C++ library with a C face: an encoder is a
 // pointer to a vtable pointer (codec_api.h, `typedef const ISVCEncoderVtbl*
 // ISVCEncoder`), and every entry takes that object first. Its parameters are C
-// structs, which are kept here as byte buffers with the offsets of the fields swampcy
-// touches, computed for x86-64 (System V) from the v2.6.0 headers
-// (codec/api/wels/codec_app_def.h, codec_def.h); arm64 Linux (AAPCS64) lays them
-// out the same way. v2.5 has the same layout except
-// SLayerBSInfo, which v2.6 grew by its rPsnr[3]; the library's own version picks
-// the stride.
+// structs, which are kept here as byte buffers. The offsets of the fields swampcy touches
+// are in layout.go, which go generate writes from the headers of the releases gen/libs.go
+// lists. v2.5 has the same layout as v2.6 but for the sizes of three structs, one of which
+// matters: SLayerBSInfo, which v2.6 grew by its rPsnr[3], comes in an array, so the
+// library's own version picks the stride.
 
 // Library names, the soname first: v2.6.0's Makefile builds libopenh264.so.8, its
 // meson build (and v2.5) .so.7.
@@ -31,119 +30,21 @@ var h264Libs = map[string][]string{
 	"darwin": {"libopenh264.8.dylib", "libopenh264.7.dylib", "libopenh264.dylib"},
 }
 
-// ISVCEncoderVtbl entries (codec_api.h).
 const (
-	h264VtInitializeExt    = 1
-	h264VtGetDefaultParams = 2
-	h264VtUninitialize     = 3
-	h264VtEncodeFrame      = 4
-	h264VtForceIntraFrame  = 6
-	h264VtSetOption        = 7
+	h264SrcSize   = h264SrcSize_2_6_0 // v2.5's is smaller
+	h264ParamSize = 1024              // a little room past SEncParamExt
+	h264MaxNalCnt = 1 << 16
+
+	// Defaults the self-check looks for, from the encoder's source.
+	h264QualityBaseQP     = 26
+	h264DefaultSliceSize  = 1500
+	h264DefaultIDRRatio   = 400 // IDR_BITRATE_RATIO * 100
+	h264DefaultLtrMark    = 30
+	h264DefaultMaxFrameHz = 60 // MAX_FRAME_RATE
 )
 
-// ENCODER_OPTION values (codec_app_def.h).
-const (
-	h264OptBitrate    = 5  // ENCODER_OPTION_BITRATE
-	h264OptMaxBitrate = 6  // ENCODER_OPTION_MAX_BITRATE
-	h264OptTraceLevel = 25 // ENCODER_OPTION_TRACE_LEVEL
-)
-
-// Enum values (codec_app_def.h, codec_def.h).
-const (
-	h264CameraRealTime     = 0  // CAMERA_VIDEO_REAL_TIME
-	h264ScreenRealTime     = 1  // SCREEN_CONTENT_REAL_TIME
-	h264RCQuality          = 0  // RC_QUALITY_MODE
-	h264RCBitrate          = 1  // RC_BITRATE_MODE
-	h264LowComplexity      = 0  // LOW_COMPLEXITY
-	h264ConstantID         = 0  // CONSTANT_ID
-	h264IncreasingID       = 1  // INCREASING_ID
-	h264SingleSlice        = 0  // SM_SINGLE_SLICE
-	h264ProfileBaseline    = 66 // PRO_BASELINE
-	h264ProfileHigh        = 100
-	h264VFUndef            = 5 // VF_UNDEF
-	h264BT709              = 1 // CP_BT709, TRC_BT709, CM_BT709
-	h264Undef              = 2 // CP_UNDEF, TRC_UNDEF, CM_UNDEF
-	h264FormatI420         = 23
-	h264FrameIDR           = 1 // videoFrameTypeIDR
-	h264FrameSkip          = 4 // videoFrameTypeSkip
-	h264SpatialLayerAll    = 4 // SPATIAL_LAYER_ALL
-	h264LogError           = 1 // WELS_LOG_ERROR
-	h264QualityBaseQP      = 26
-	h264DefaultSliceSize   = 1500
-	h264DefaultIDRRatio    = 400 // IDR_BITRATE_RATIO * 100
-	h264DefaultLtrMark     = 30
-	h264DefaultMaxFrameHz  = 60 // MAX_FRAME_RATE
-	h264MaxSpatialLayers   = 4  // MAX_SPATIAL_LAYER_NUM
-	h264MaxLayersPerFrame  = 128
-	h264SpatialLayerStride = 200 // sizeof(SSpatialLayerConfig)
-)
-
-// SEncParamExt (sizeof 924 in v2.6, 920 in v2.5).
-const (
-	h264ParamSize = 1024 // a little room past the struct
-
-	h264PUsageType           = 0
-	h264PPicWidth            = 4
-	h264PPicHeight           = 8
-	h264PTargetBitrate       = 12
-	h264PRCMode              = 16
-	h264PMaxFrameRate        = 20 // float
-	h264PTemporalLayerNum    = 24
-	h264PSpatialLayerNum     = 28
-	h264PSpatialLayers       = 32 // SSpatialLayerConfig[4], 200 bytes each
-	h264PComplexityMode      = 832
-	h264PIntraPeriod         = 836
-	h264PNumRefFrame         = 840
-	h264PSpsPpsIDStrategy    = 844
-	h264PEntropyCodingMode   = 856
-	h264PEnableFrameSkip     = 860 // bool
-	h264PMaxBitrate          = 864
-	h264PLtrMarkPeriod       = 888
-	h264PMultipleThreadIdc   = 892 // unsigned short
-	h264PUseLoadBalancing    = 894 // bool
-	h264PEnableBackgroundDet = 909 // bool
-	h264PEnableAdaptiveQuant = 910 // bool
-	h264PEnableFrameCropping = 911 // bool
-	h264PEnableSceneChange   = 912 // bool
-	h264PFixRCOverShoot      = 914 // bool
-	h264PIdrBitrateRatio     = 916
-
-	// SSpatialLayerConfig, relative to its start.
-	h264LVideoWidth         = 0
-	h264LVideoHeight        = 4
-	h264LFrameRate          = 8 // float
-	h264LSpatialBitrate     = 12
-	h264LMaxSpatialBitrate  = 16
-	h264LProfileIdc         = 20
-	h264LLevelIdc           = 24
-	h264LDLayerQp           = 28
-	h264LSliceMode          = 32  // sSliceArgument.uiSliceMode
-	h264LSliceSizeLimit     = 180 // sSliceArgument.uiSliceSizeConstraint (8 + 35*4 + 32)
-	h264LVideoSignalType    = 184 // bool bVideoSignalTypePresent
-	h264LVideoFormat        = 185
-	h264LFullRange          = 186 // bool
-	h264LColorDescription   = 187 // bool
-	h264LColorPrimaries     = 188
-	h264LTransferCharacters = 189
-	h264LColorMatrix        = 190
-)
-
-// SSourcePicture (sizeof 80 in v2.6, 72 in v2.5).
-const (
-	h264SrcSize      = 80
-	h264SColorFormat = 0
-	h264SStride      = 4  // int[4]
-	h264SData        = 24 // unsigned char*[4]
-	h264SPicWidth    = 56
-	h264SPicHeight   = 60
-	h264STimeStampMs = 64 // long long
-	h264BsHeader     = 8  // SFrameBSInfo.iLayerNum and padding before sLayerInfo
-	h264LbNalCount   = 16 // SLayerBSInfo.iNalCount
-	h264LbNalLengths = 24 // SLayerBSInfo.pNalLengthInByte (int*)
-	h264LbBsBuf      = 32 // SLayerBSInfo.pBsBuf
-	h264LbFrameType  = 4  // SLayerBSInfo.eFrameType
-	h264MaxNalCnt    = 1 << 16
-)
+// SEncParamExt fits its buffer, or this does not compile.
+const _ = uint(h264ParamSize - h264ParamExtSize_2_6_0)
 
 type h264Library struct {
 	create, destroy uintptr
@@ -197,9 +98,9 @@ func loadH264() (*h264Library, error) {
 		lib.version = *ver
 		switch {
 		case ver[0] == 2 && ver[1] == 6:
-			lib.layerStride = 56 // v2.6 added float rPsnr[3]
+			lib.layerStride = h264LayerStride_2_6_0
 		case ver[0] == 2 && ver[1] == 5:
-			lib.layerStride = 40
+			lib.layerStride = h264LayerStride_2_5_0
 		default:
 			h264Err = fmt.Errorf("openh264 %d.%d.%d is not supported (want 2.5 or 2.6, whose struct layouts this binding knows)", ver[0], ver[1], ver[2])
 			return
