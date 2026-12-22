@@ -352,12 +352,13 @@ func (w *wlConn) bindVersion(iface string, maxVersion uint32) (uint32, uint32, e
 	return w.bindGlobal(iface, gs[0], maxVersion, nil)
 }
 
-// bindGlobal binds g, its events routed to h (nil for none) from before the request
-// is sent: a compositor answers a bind at once, with the name of a seat, say.
-func (w *wlConn) bindGlobal(iface string, g wlGlobal, maxVersion uint32, h func(id uint32, opcode uint16, body []byte)) (uint32, uint32, error) {
+// bindGlobal binds g. on, when not nil, is given the new object's id and returns the
+// handler of its events, which is in place before the request is sent: a compositor
+// may answer a bind at once, and an event with no handler is dropped.
+func (w *wlConn) bindGlobal(iface string, g wlGlobal, maxVersion uint32, on func(id uint32) func(opcode uint16, body []byte)) (uint32, uint32, error) {
 	id := w.alloc()
-	if h != nil {
-		w.handle(id, func(opcode uint16, body []byte) { h(id, opcode, body) })
+	if on != nil {
+		w.handle(id, on(id))
 	}
 	v := min(g.version, maxVersion)
 	// The registry is object 2, the first id dialWayland allocated.
@@ -397,12 +398,14 @@ func (w *wlConn) bindNamed(iface, want string, maxVersion uint32) (uint32, error
 		if g.version < ev.since {
 			continue
 		}
-		id, _, err := w.bindGlobal(iface, g, max(maxVersion, ev.since), func(id uint32, op uint16, body []byte) {
-			if op == ev.opcode {
-				name, _ := wireString(body)
-				mu.Lock()
-				names[id] = name
-				mu.Unlock()
+		id, _, err := w.bindGlobal(iface, g, max(maxVersion, ev.since), func(id uint32) func(uint16, []byte) {
+			return func(op uint16, body []byte) {
+				if op == ev.opcode {
+					name, _ := wireString(body)
+					mu.Lock()
+					names[id] = name
+					mu.Unlock()
+				}
 			}
 		})
 		if err != nil {
