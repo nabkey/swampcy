@@ -11,90 +11,14 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// libaom is loaded at run time and called through purego, so its C structs are
-// laid out here by hand. Every offset below is from the libaom v3.13.3 headers
-// (aom/aom_image.h, aom/aom_codec.h, aom/aom_encoder.h, aom/aomcx.h; Fedora 44
-// ships 3.13.3) for x86-64 System V, and the realtime defaults the self-check
-// compares against are encoder_usage_cfg[] in av1/av1_cx_iface.c of the same tag.
-// arm64 Linux (AAPCS64) lays these structs out the same way; the self-check and
-// the encoder tests pass there too, against libaom 3.15.2.
-// A layout that does not match fails the self-check at open rather than
-// corrupting memory later.
+// libaom is loaded at run time and called through purego, so its C structs are byte
+// buffers here, and the offsets of their fields, with the values of its enums, are in
+// layout.go. go generate writes that from the headers of the releases gen/libs.go lists.
+// The realtime defaults the self-check compares against are encoder_usage_cfg[] in
+// av1/av1_cx_iface.c, which no header has. A library laid out otherwise fails the
+// self-check at open rather than corrupting memory later.
 
-const (
-	aomImageABIVersion             = 9                           // AOM_IMAGE_ABI_VERSION
-	aomCodecABIVersion             = 7 + aomImageABIVersion      // AOM_CODEC_ABI_VERSION
-	aomEncoderABIVersion           = 10 + aomCodecABIVersion + 3 // AOM_ENCODER_ABI_VERSION (3 is the old AOM_EXT_PART_ABI_VERSION)
-	aomUsageRealtime               = 1                           // AOM_USAGE_REALTIME
-	aomImgFmtI420                  = 0x100 | 2                   // AOM_IMG_FMT_I420 = AOM_IMG_FMT_PLANAR | 2
-	aomEflagForceKF                = 1 << 0                      // AOM_EFLAG_FORCE_KF
-	aomFrameIsKey                  = 0x1                         // AOM_FRAME_IS_KEY
-	aomCodecCxFramePkt             = 0                           // AOM_CODEC_CX_FRAME_PKT
-	aomRCOnePass                   = 0                           // AOM_RC_ONE_PASS
-	aomCBR                         = 1                           // enum aom_rc_mode: AOM_VBR, AOM_CBR, AOM_CQ, AOM_Q
-	aomCQ                          = 2                           //
-	aomKFDisabled                  = 0                           // AOM_KF_DISABLED
-	aomKFAuto                      = 1                           // AOM_KF_AUTO
-	aomBits8                       = 8                           // AOM_BITS_8
-	aomCICPBT709                   = 1                           // AOM_CICP_CP_BT_709, AOM_CICP_TC_BT_709, AOM_CICP_MC_BT_709
-	aomCRFullRange                 = 1                           // AOM_CR_FULL_RANGE
-	av1eSetColorPrimaries          = 45                          // AV1E_SET_COLOR_PRIMARIES
-	av1eSetTransferCharacteristics = 46                          // AV1E_SET_TRANSFER_CHARACTERISTICS
-	av1eSetMatrixCoefficients      = 47                          // AV1E_SET_MATRIX_COEFFICIENTS
-	av1eSetColorRange              = 52                          // AV1E_SET_COLOR_RANGE
-)
-
-// Sizes of the structs swampcy allocates for libaom. Each is the exact sizeof;
-// the buffers are rounded up to whole 8-byte words.
-const (
-	aomCtxSize = 56  // aom_codec_ctx_t: name, iface, err (+4 pad), err_detail, init_flags, config, priv
-	aomCfgSize = 904 // aom_codec_enc_cfg_t, cfg_options_t (35 uints) included
-	aomImgSize = 168 // aom_image_t
-)
-
-// Offsets in aom_codec_enc_cfg_t.
-const (
-	cfgUsage            = 0   // unsigned int g_usage
-	cfgThreads          = 4   // unsigned int g_threads
-	cfgProfile          = 8   // unsigned int g_profile
-	cfgW                = 12  // unsigned int g_w
-	cfgH                = 16  // unsigned int g_h
-	cfgBitDepth         = 32  // aom_bit_depth_t g_bit_depth
-	cfgInputBitDepth    = 36  // unsigned int g_input_bit_depth
-	cfgTimebaseNum      = 40  // struct aom_rational g_timebase .num
-	cfgTimebaseDen      = 44  // .den
-	cfgErrorResilient   = 48  // aom_codec_er_flags_t g_error_resilient
-	cfgPass             = 52  // enum aom_enc_pass g_pass
-	cfgLagInFrames      = 56  // unsigned int g_lag_in_frames
-	cfgDropframeThresh  = 60  // unsigned int rc_dropframe_thresh
-	cfgEndUsage         = 96  // enum aom_rc_mode rc_end_usage (then 4 bytes of padding before two aom_fixed_buf_t)
-	cfgTargetBitrate    = 136 // unsigned int rc_target_bitrate
-	cfgMaxQuantizer     = 144 // unsigned int rc_max_quantizer
-	cfgUndershootPct    = 148 // unsigned int rc_undershoot_pct
-	cfgOvershootPct     = 152 // unsigned int rc_overshoot_pct
-	cfgBufSz            = 156 // unsigned int rc_buf_sz
-	cfgBufInitialSz     = 160 // unsigned int rc_buf_initial_sz
-	cfgBufOptimalSz     = 164 // unsigned int rc_buf_optimal_sz
-	cfgVBRBiasPct       = 168 // unsigned int rc_2pass_vbr_bias_pct
-	cfgVBRMaxSectionPct = 176 // unsigned int rc_2pass_vbr_maxsection_pct
-	cfgKFMode           = 184 // enum aom_kf_mode kf_mode
-	cfgKFMaxDist        = 192 // unsigned int kf_max_dist
-	cfgSframeMode       = 200 // unsigned int sframe_mode
-)
-
-// Offsets in aom_image_t.
-const (
-	imgPlanes = 64 // unsigned char *planes[3]
-	imgStride = 88 // int stride[3]
-)
-
-// Offsets in aom_codec_cx_pkt_t.
-const (
-	pktKind  = 0  // enum aom_codec_cx_pkt_kind kind (then 4 bytes of padding before the union)
-	pktBuf   = 8  // data.frame.buf
-	pktSz    = 16 // data.frame.sz
-	pktFlags = 40 // data.frame.flags (aom_codec_frame_flags_t)
-)
+//go:generate go run ./gen
 
 // aomRealtimeDefaults are what aom_codec_enc_config_default fills in for
 // AOM_USAGE_REALTIME (encoder_usage_cfg[] in av1/av1_cx_iface.c, v3.13.3). They

@@ -111,9 +111,9 @@ loopback port can claim to be you.
 
 ## What doesn't work yet
 
-- libaom's and OpenH264's structs are laid out by hand from their headers (libaom v3.13.3,
-  OpenH264 v2.6.0), and a library update that moves one makes swampcy refuse to encode until it
-  is updated. Both work on x86-64 and arm64 Linux.
+- libaom's and OpenH264's struct layouts are generated from their headers (libaom 3.8 to 3.15,
+  OpenH264 2.5 and 2.6), and a library update that moves one makes swampcy refuse to encode
+  until it is generated again. Both work on x86-64 and arm64 Linux.
 - One login, one viewer. A second browser tab ends the first.
 - Chrome binds only the first seat, so while you type into Chrome on your own desktop, an
   agent's keys go there too. Electron apps have the same problem and are not matched by
