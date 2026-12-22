@@ -18,6 +18,35 @@ import (
 // person would. EverySite's entry is for sites with none of their own.
 type siteFile struct {
 	AsHuman map[string]bool `json:"as_human"`
+	// Limits are the owner's, edited by hand: no tool changes them.
+	Limits map[string]Limit `json:"limits,omitempty"`
+}
+
+// Limit is what the owner lets agents do on a site.
+type Limit string
+
+const (
+	Allowed  Limit = "allowed"   // anything, where a wider setting says less
+	ReadOnly Limit = "read_only" // look and scroll
+	Blocked  Limit = "blocked"   // neither act nor look
+)
+
+// tidy checks the limits and puts their sites as SiteName does. A limit that is
+// misspelt is an error, since it would otherwise limit nothing.
+func (f *siteFile) tidy() error {
+	limits := map[string]Limit{}
+	for site, l := range f.Limits {
+		name, err := SiteName(site)
+		if err != nil {
+			return err
+		}
+		if l != Allowed && l != ReadOnly && l != Blocked {
+			return fmt.Errorf("limit %q for %s: want allowed, read_only or blocked", l, site)
+		}
+		limits[name] = l
+	}
+	f.Limits = limits
+	return nil
 }
 
 // Sites keeps, by site, whether swampcy acts as a person would there, in a JSON
@@ -33,6 +62,7 @@ type Sites struct {
 	size  int64
 	data  siteFile
 	err   error
+	known bool // data has been read, or there was no file
 }
 
 // EverySite names the setting for sites with none of their own.
@@ -43,6 +73,7 @@ func (s *Sites) load() (siteFile, error) {
 	fi, err := os.Stat(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.data, s.err, s.stamp, s.size = siteFile{}, nil, time.Time{}, 0
+		s.known = true
 		return s.data, nil
 	}
 	if err != nil {
@@ -57,13 +88,16 @@ func (s *Sites) load() (siteFile, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &data)
 	}
+	if err == nil {
+		err = data.tidy()
+	}
 	if err != nil {
 		// What was last read stays in force: a file caught half edited must not
 		// turn every site's setting off.
 		s.err = fmt.Errorf("site settings %s: %w", s.Path, err)
 		return s.data, s.err
 	}
-	s.data = data
+	s.data, s.known = data, true
 	return s.data, nil
 }
 
@@ -74,17 +108,60 @@ func (s *Sites) For(host string) (asHuman bool, rule string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	data, err := s.load() // with an error, what was last read
-	for site := range data.AsHuman {
+	rule = ruleFor(data.AsHuman, host)
+	return data.AsHuman[rule], rule, err
+}
+
+// ruleFor is the most specific site of a setting that covers host, else EverySite
+// when it has an entry, else "".
+func ruleFor[V any](by map[string]V, host string) (rule string) {
+	for site := range by {
 		if siteCovers(site, host) && len(site) > len(rule) {
 			rule = site
 		}
 	}
 	if rule == "" {
-		if _, ok := data.AsHuman[EverySite]; ok {
+		if _, ok := by[EverySite]; ok {
 			rule = EverySite
 		}
 	}
-	return data.AsHuman[rule], rule, err
+	return rule
+}
+
+// Limited reports whether any site has a limit. It is an error when the file has
+// never been read and cannot be: there may be limits in it.
+func (s *Sites) Limited() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := s.load()
+	if s.known {
+		err = nil // what was last read stays in force
+	}
+	return len(data.Limits) > 0, err
+}
+
+// Limit is the limit on host, and the entry that sets it. A window that shows no
+// site has none, whatever EverySite's is.
+func (s *Sites) Limit(host string) (Limit, string) {
+	if host == "" {
+		return Allowed, ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, _ := s.load()
+	rule := ruleFor(data.Limits, host)
+	if rule == "" {
+		return Allowed, ""
+	}
+	return data.Limits[rule], rule
+}
+
+// Limits is every limit in the file.
+func (s *Sites) Limits() map[string]Limit {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, _ := s.load()
+	return data.Limits
 }
 
 // siteCovers reports whether a setting for site holds on host: the same host, or
@@ -122,7 +199,7 @@ func (s *Sites) Set(site string, asHuman *bool) error {
 	if err != nil {
 		return err // not written over: it may be a hand's unfinished edit
 	}
-	next := siteFile{AsHuman: map[string]bool{}}
+	next := siteFile{AsHuman: map[string]bool{}, Limits: data.Limits}
 	for k, v := range data.AsHuman {
 		next.AsHuman[k] = v
 	}

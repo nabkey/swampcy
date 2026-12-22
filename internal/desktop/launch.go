@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Launcher starts GUI apps on the session's display, detached from swampcy so they
@@ -21,6 +22,10 @@ type Launcher struct {
 	Exited func(pid int, err error, output string)
 }
 
+// maxAppLog is the size past which the log is emptied at the next launch. By default
+// it is in the runtime directory, which is memory.
+const maxAppLog = 8 << 20
+
 // Start runs command with sh -c and returns its pid.
 func (l Launcher) Start(command string) (int, error) {
 	cmd := exec.Command("/bin/sh", "-c", command)
@@ -31,12 +36,18 @@ func (l Launcher) Start(command string) (int, error) {
 		if err := os.MkdirAll(filepath.Dir(l.LogPath), 0o700); err != nil {
 			return 0, err
 		}
+		// Emptied, not renamed: apps still running write to it, at its end wherever
+		// that is.
+		if fi, err := os.Stat(l.LogPath); err == nil && fi.Size() > maxAppLog {
+			_ = os.Truncate(l.LogPath, 0)
+		}
 		f, err := os.OpenFile(l.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return 0, err
 		}
 		defer f.Close() // the child keeps its own copy
-		fmt.Fprintf(f, "--- %s\n", command)
+		// Not the command, which may hold a password or a token.
+		fmt.Fprintf(f, "--- launch %s\n", time.Now().Format(time.RFC3339))
 		if fi, err := f.Stat(); err == nil {
 			offset = fi.Size()
 		}

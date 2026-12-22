@@ -12,9 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -87,6 +87,12 @@ type Desktop struct {
 	// and the agent reads and changes it with site_settings and set_site_settings.
 	Sites *Sites
 
+	// Paused, when set, says whether the owner has paused the agents: then every
+	// tool that acts is refused.
+	Paused func() bool
+	// Actions, when set, is where each action is written down.
+	Actions *ActionLog
+
 	// pages is the site each browser window was last seen showing.
 	pagesMu sync.Mutex
 	pages   map[int64]page
@@ -141,6 +147,10 @@ const asHumanInstructions = `
 func (d *Desktop) Server(version string) *mcp.Server {
 	if d.Human == nil {
 		d.Human = NewHuman(0)
+	}
+	d.gate()
+	if d.Replay != nil {
+		d.Replay.Allow = func(ctx context.Context) error { return d.seeable(ctx) }
 	}
 	instructions := instructions
 	if d.ReadText != nil {
@@ -329,6 +339,17 @@ func (d *Desktop) siteOf(ctx context.Context, w *Window) string {
 	if ok && p.title == w.Name && time.Since(p.seen) < pageFresh {
 		return p.site
 	}
+	return d.siteNow(ctx, w)
+}
+
+// siteNow is siteOf, asked of the browser afresh.
+func (d *Desktop) siteNow(ctx context.Context, w *Window) string {
+	if d.A11y == nil || w == nil {
+		return ""
+	}
+	d.pagesMu.Lock()
+	p, ok := d.pages[w.ID]
+	d.pagesMu.Unlock()
 	addr, err := d.A11y.URL(ctx, *w)
 	if err != nil {
 		// No accessibility tree (no browser swampcy can read), or a browser too
@@ -484,6 +505,10 @@ func (d *Desktop) siteSettings(ctx context.Context, in siteArgs) (*mcp.CallToolR
 		}
 		fmt.Fprintf(&b, "Anywhere else: %s (%s).\n", manner(d.AsHuman), flag)
 	}
+	limits := d.Sites.Limits()
+	for _, s := range slices.Sorted(maps.Keys(limits)) {
+		fmt.Fprintf(&b, "Limit, which only the owner can change: %s is %s.\n", s, limits[s])
+	}
 	fmt.Fprintf(&b, "Kept in %s. as_human on a call overrides it for that call.", d.Sites.Path)
 	return text("%s", b.String()), nil
 }
@@ -519,8 +544,38 @@ func (d *Desktop) setSiteSettings(ctx context.Context, in setSiteArgs) (*mcp.Cal
 // duration and error but never its arguments, which may hold typed secrets. The
 // handler is also kept by name, for batch.
 func add[In any](d *Desktop, s *mcp.Server, t *mcp.Tool, h func(context.Context, In) (*mcp.CallToolResult, error)) {
-	run := func(ctx context.Context, in In) (*mcp.CallToolResult, error) {
+	run := func(ctx context.Context, in In) (_ *mcp.CallToolResult, failed error) {
 		start := time.Now()
+		if e := effects[t.Name]; e != reads {
+			ws := d.targets(in)
+			var a Action
+			if d.Actions != nil {
+				a = Action{Time: start, PID: os.Getpid(), Tool: t.Name}
+				if len(ws) > 0 { // before it acts, which may close the window or leave the page
+					a.Window, a.App, a.Site = ws[0].ID, ws[0].App(), d.siteOf(ctx, ws[0])
+				}
+			}
+			err := d.admit(ctx, e, ws)
+			// A button held down can always be let go, where it is.
+			refused := err != nil && t.Name != "mouse_up"
+			if d.Actions != nil {
+				defer func() {
+					a.Result, a.MS = resultOf(refused, failed), time.Since(start).Milliseconds()
+					if err := d.Actions.Add(a); err != nil && d.Log != nil {
+						d.Log.Warn("action log", "err", err)
+					}
+				}()
+			}
+			if refused {
+				if d.Log != nil {
+					d.Log.Info("tool", "name", t.Name, "ms", time.Since(start).Milliseconds(), "err", err)
+				}
+				return nil, err
+			}
+			if err != nil {
+				ctx = context.WithValue(ctx, inPlaceKey{}, true)
+			}
+		}
 		var g Geometry
 		recording := false
 		if d.Replay != nil && actingTools[t.Name] {
@@ -606,6 +661,10 @@ func sleep(ctx context.Context, d time.Duration) {
 func (d *Desktop) appendShot(ctx context.Context, res *mcp.CallToolResult) error {
 	settled := d.settle(ctx)
 	shot, err := d.screenshot(ctx, noArgs{})
+	if errors.Is(err, errLimited) { // what was asked for is done all the same
+		res.Content = append(res.Content, &mcp.TextContent{Text: "No screenshot: " + err.Error()})
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -617,6 +676,9 @@ func (d *Desktop) appendShot(ctx context.Context, res *mcp.CallToolResult) error
 }
 
 type heldKey struct{}
+
+// inPlaceKey marks a mouse_up that may let go of the button but not move first.
+type inPlaceKey struct{}
 
 // lock serialises everything that moves the pointer, presses keys or changes
 // focus, within this process and (with LockInput) across the swampcy processes on
@@ -692,7 +754,7 @@ func (d *Desktop) screenshot(ctx context.Context, _ noArgs) (*mcp.CallToolResult
 		return nil, err
 	}
 	r := g.Layout // this output, not the whole layout
-	img, mime, err := d.Screen.Capture(ctx, &r, g.Scale)
+	img, mime, err := d.capture(ctx, r, g.Scale)
 	if err != nil {
 		return nil, err
 	}
@@ -712,6 +774,20 @@ func (d *Desktop) screenshot(ctx context.Context, _ noArgs) (*mcp.CallToolResult
 		&mcp.ImageContent{Data: img, MIMEType: mime},
 		&mcp.TextContent{Text: summary},
 	}}, nil
+}
+
+// capture is a picture for the agent, refused when the screen shows a site that is
+// blocked. That is looked at after it is taken, so that a page which came up
+// meanwhile is not in it.
+func (d *Desktop) capture(ctx context.Context, r Rect, scale float64) ([]byte, string, error) {
+	img, mime, err := d.Screen.Capture(ctx, &r, scale)
+	if err == nil {
+		err = d.seeable(ctx)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return img, mime, nil
 }
 
 type zoomArgs struct {
@@ -737,7 +813,7 @@ func (d *Desktop) zoom(ctx context.Context, in zoomArgs) (*mcp.CallToolResult, e
 	if long := max(r.Width, r.Height); d.MaxEdge > 0 && float64(long)*scale > float64(d.MaxEdge) {
 		scale = float64(d.MaxEdge) / float64(long)
 	}
-	img, mime, err := d.Screen.Capture(ctx, &r, scale)
+	img, mime, err := d.capture(ctx, r, scale)
 	if err != nil {
 		return nil, err
 	}
@@ -1127,6 +1203,9 @@ func (d *Desktop) button(ctx context.Context, in buttonAtArgs, down bool) (*mcp.
 	}
 	button := cmp.Or(in.Button, "left")
 	defer d.lock(ctx)()
+	if !down && (ctx.Value(inPlaceKey{}) != nil || d.held() != nil) {
+		in.X, in.Y = nil, nil
+	}
 	where := ""
 	if in.X != nil {
 		g, err := d.geometry()
@@ -1550,21 +1629,6 @@ func (d *Desktop) launch(ctx context.Context, in launchArgs) (*mcp.CallToolResul
 // activateKeyboard is pressed before launch: a modifier alone, which no app acts on.
 var activateKeyboard = []Combo{{Key: "Shift_L"}}
 
-// chromeBrowsers are the commands that start Chrome or Chromium.
-var chromeBrowsers = []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"}
-
-// withChromeA11y adds --force-renderer-accessibility to a command that starts
-// Chrome or Chromium. Without it Chrome 154 shows AT-SPI only its frame, even
-// with ACCESSIBILITY_ENABLED=1, and the element tools see no page.
-func withChromeA11y(command string) string {
-	trimmed := strings.TrimLeft(command, " \t")
-	first, rest, _ := strings.Cut(trimmed, " ")
-	if !slices.Contains(chromeBrowsers, path.Base(first)) || strings.Contains(command, "--force-renderer-accessibility") {
-		return command
-	}
-	return strings.TrimRight(first+" --force-renderer-accessibility "+rest, " ")
-}
-
 type treeArgs struct {
 	Window   int64 `json:"window,omitempty" jsonschema:"window id, default the focused window"`
 	MaxDepth int   `json:"max_depth,omitempty" jsonschema:"default 25"`
@@ -1599,6 +1663,9 @@ func (d *Desktop) accessibilityTree(ctx context.Context, in treeArgs) (*mcp.Call
 	}
 	_, w, err := d.target(in.Window)
 	if err != nil {
+		return nil, err
+	}
+	if err := d.allowed(ctx, w, reads); err != nil {
 		return nil, err
 	}
 	out, err := d.A11y.Tree(ctx, *w, g, TreeOptions{MaxDepth: cmp.Or(in.MaxDepth, 25), MaxNodes: cmp.Or(in.MaxNodes, 400), All: in.All})
@@ -1651,13 +1718,20 @@ func (d *Desktop) find(ctx context.Context, in findArgs, nodes int) (Found, erro
 		if err != nil {
 			return Found{}, err
 		}
+		if err := d.allowed(ctx, w, reads); err != nil {
+			return Found{}, err
+		}
 		ws = []Window{*w}
 	} else {
 		tree, err := d.Sway.Tree()
 		if err != nil {
 			return Found{}, err
 		}
-		ws = tree.Windows()
+		for _, w := range tree.Windows() {
+			if d.allowed(ctx, &w, reads) == nil {
+				ws = append(ws, w)
+			}
+		}
 	}
 	opts := TreeOptions{MaxDepth: 40, MaxNodes: nodes, All: in.All}
 	return d.A11y.Find(ctx, ws, g, Query{Name: in.Name, Role: in.Role, Limit: cmp.Or(in.Limit, 30)}, opts)
@@ -2358,6 +2432,9 @@ const betweenSteps = 80 * time.Millisecond
 func (d *Desktop) getText(ctx context.Context, in refArgs) (*mcp.CallToolResult, error) {
 	if d.A11y == nil {
 		return nil, errNoA11y
+	}
+	if err := d.allowed(ctx, d.windowOf(in.Ref), reads); err != nil {
+		return nil, err
 	}
 	s, err := d.A11y.Text(ctx, in.Ref)
 	if err != nil {

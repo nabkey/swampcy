@@ -24,6 +24,10 @@ jobs:
       - name: vet
         run: go vet ./...
 
+      # For TestRealSway, which skips without them.
+      - name: sway
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends sway grim foot
+
       # The codec and replay tests skip when libaom, OpenH264 or an encoder is missing.
       - name: test
         run: go test -race ./...

@@ -19,6 +19,8 @@
 //
 //	swampcy web -login you@example.com -origin https://box.example.ts.net:8443
 //
+// `swampcy pause` stops every agent acting on the desktop until `swampcy resume`.
+//
 // `swampcy doctor` checks what both need, and says what is missing.
 package main
 
@@ -51,6 +53,19 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
 		os.Exit(runDoctor(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && (os.Args[1] == "pause" || os.Args[1] == "resume") {
+		on := os.Args[1] == "pause"
+		if err := (&desktop.Live{Getenv: os.Getenv}).SetPaused(on); err != nil {
+			fmt.Fprintln(os.Stderr, "swampcy:", err)
+			os.Exit(1)
+		}
+		if on {
+			fmt.Println("The agents are paused. swampcy resume lets them go on.")
+		} else {
+			fmt.Println("The agents can go on.")
+		}
+		return
+	}
 	maxEdge := flag.Int("max-edge", 1568, "screenshots' long edge in pixels; larger screens are scaled down and coordinates converted")
 	jpeg := flag.Bool("jpeg", false, "send screenshots as JPEG instead of PNG")
 	a11y := flag.Bool("a11y", true, "offer the AT-SPI tools and turn accessibility on for the session")
@@ -66,6 +81,7 @@ func main() {
 	replayFrames := flag.Int("replay-frames", 40, "most frames a replay holds")
 	replayKeep := flag.Duration("replay-keep", 7*24*time.Hour, "delete replay clips older than this")
 	ocrLang := flag.String("ocr-lang", "eng", "languages find_text reads, as tesseract names them, e.g. eng+deu")
+	actionLog := flag.String("action-log", defaultActionLog(), "file that says when each tool acted, on which window and site, and how it went, but not what was typed; empty for none")
 	version := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -90,8 +106,12 @@ func main() {
 	d := &desktop.Desktop{Sway: live, Screen: live, Pointer: live, Keyboard: live, Launch: live.Launch, MaxEdge: *maxEdge, Output: *output, Log: log,
 		AsHuman: *asHuman, PointerAt: live.PointerAt, SetPointerAt: live.SetPointerAt,
 		Exited: live.Exited, Settle: live.Settle, LockInput: live.LockInput,
+		Paused:        live.Paused,
 		ClipboardText: live.ClipboardText, SetClipboardText: live.SetClipboardText}
 
+	if *actionLog != "" {
+		d.Actions = &desktop.ActionLog{Path: *actionLog, Max: 10 << 20}
+	}
 	if *sites != "" {
 		d.Sites = &desktop.Sites{Path: *sites}
 	}
@@ -164,6 +184,11 @@ func defaultReplayDir() string {
 		return filepath.Join(os.TempDir(), "swampcy-replays")
 	}
 	return filepath.Join(home, ".local", "state", "swampcy", "replays")
+}
+
+// defaultActionLog is $XDG_STATE_HOME/swampcy/actions.jsonl, beside the replays.
+func defaultActionLog() string {
+	return filepath.Join(filepath.Dir(defaultReplayDir()), "actions.jsonl")
 }
 
 // defaultFilesDir is ~/Downloads/swampcy.

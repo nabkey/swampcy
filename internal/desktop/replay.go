@@ -42,6 +42,8 @@ type Replay struct {
 	Settle time.Duration // wait after an action before capturing it
 	Encode Encoder
 	Log    *slog.Logger
+	// Allow, when set, says with an error that the screen may not be kept as it is.
+	Allow func(ctx context.Context) error
 
 	mu     sync.Mutex
 	frames []Frame
@@ -110,6 +112,9 @@ func (r *Replay) grab(c capture) {
 		if r.Log != nil {
 			r.Log.Warn("replay: capture", "err", err)
 		}
+		return
+	}
+	if r.Allow != nil && r.Allow(ctx) != nil {
 		return
 	}
 	r.mu.Lock()

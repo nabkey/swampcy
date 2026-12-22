@@ -19,7 +19,7 @@ const keysEl = $('keys');
 const kbd = $('kbd');
 const btn = {
   kbd: $('b-kbd'), fit: $('b-fit'), drag: $('b-drag'), keys: $('b-keys'),
-  stats: $('b-stats'), more: $('b-more'), copy: $('b-copy'), paste: $('b-paste'), desk: $('b-desk'), wins: $('b-wins'), apps: $('b-apps'), zoom: $('b-zoom'), files: $('b-files'),
+  stats: $('b-stats'), more: $('b-more'), copy: $('b-copy'), paste: $('b-paste'), desk: $('b-desk'), wins: $('b-wins'), apps: $('b-apps'), zoom: $('b-zoom'), files: $('b-files'), pause: $('b-pause'),
 };
 const chooser = $('chooser');
 const winsEl = $('wins');
@@ -898,6 +898,23 @@ btn.more.addEventListener('click', () => {
   renderBar();
 });
 
+// ---- Pausing the agents ------------------------------------------------------------
+//
+// While paused, every tool of an agent's that would act is refused; this page's own
+// input still works. The button shows what the server last said, not what was asked.
+let paused = false;
+function renderPause(on) {
+  paused = on;
+  btn.pause.hidden = false;
+  btn.pause.textContent = on ? '▶' : '⏸';
+  btn.pause.title = on ? 'let the agents go on' : 'pause the agents';
+  btn.pause.setAttribute('aria-pressed', on);
+}
+btn.pause.addEventListener('click', () => {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'pause', paused: !paused }));
+  else notice('not connected: nothing was changed');
+});
+
 // ---- Desktops -----------------------------------------------------------------------
 //
 // Two desktops on one sway: the agents', fixed in size, to watch them and
@@ -1346,6 +1363,7 @@ async function onSignal(id, data) {
     return;
   }
   if (m.type === 'answer') {
+    renderPause(!!m.paused);
     btn.files.hidden = !m.files;
     if (!m.files) showFiles(false);
     codec = m.codec || '';
@@ -1366,6 +1384,9 @@ async function onSignal(id, data) {
     } catch (err) {
       fail(id, `bad answer: ${err.message || err}`);
     }
+  } else if (m.type === 'paused') {
+    renderPause(!!m.paused);
+    notice(m.paused ? 'the agents are paused' : 'the agents can go on');
   } else if (m.type === 'windows') {
     renderWins(m.windows || []);
   } else if (m.type === 'apps') {
