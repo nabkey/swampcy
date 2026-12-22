@@ -417,7 +417,6 @@ func TestPasteSetsTheClipboardThenPressesCtrlV(t *testing.T) {
 			return nil
 		}}
 	se.input(append([]byte{inPaste}, "two\nlines"...))
-	se.input([]byte{inPaste})             // empty: dropped
 	se.input([]byte{inPaste, 0xff, 0xfe}) // not UTF-8: dropped
 	if want := []string{`false "two\nlines"`}; !reflect.DeepEqual(clips, want) {
 		t.Errorf("clipboard = %q, want %q", clips, want)
@@ -454,5 +453,144 @@ func TestPasteToSingleSeatAppUsesTheFirstSeat(t *testing.T) {
 		if strings.HasPrefix(c, "key") {
 			t.Errorf("owner's seat got %q", c)
 		}
+	}
+}
+
+func TestPasteShortcuts(t *testing.T) {
+	plain := []string{"key 29 true", "key 47 true", "key 47 false", "key 29 false"}
+	shifted := []string{"key 29 true", "key 42 true", "key 47 true", "key 47 false", "key 42 false", "key 29 false"}
+	for _, c := range []struct {
+		name  string
+		focus int64 // on the owner's seat: 2 is foot's window, 0 none
+		msg   []byte
+		clip  string
+		want  []string
+	}{
+		{"an app", 0, append([]byte{inPaste}, "x"...), "x", plain},
+		{"a terminal", 2, append([]byte{inPaste}, "x"...), "x", shifted},
+		{"Ctrl+V as pressed, in a terminal", 2, append([]byte{inPasteAs, 0}, "x"...), "x", plain},
+		{"Ctrl+Shift+V as pressed", 0, append([]byte{inPasteAs, 1}, "x"...), "x", shifted},
+		{"what is there", 0, []byte{inPaste}, "", plain},
+		{"what is there, as pressed", 2, []byte{inPasteAs, 0}, "", plain},
+	} {
+		se, owner, _, _ := routedSession(t)
+		se.s.opt.Seat = "owner"
+		se.route.seats = func() ([]desktop.Seat, error) {
+			return []desktop.Seat{{Name: "seat0", Focus: 99}, {Name: "owner", Focus: c.focus}}, nil
+		}
+		clip := ""
+		se.clipboard = func(_ bool, text string) error { clip = text; return nil }
+		se.input(c.msg)
+		if clip != c.clip || !reflect.DeepEqual(owner.calls, c.want) {
+			t.Errorf("%s: clipboard %q, keys %q; want %q, %q", c.name, clip, owner.calls, c.clip, c.want)
+		}
+	}
+}
+
+// fakeSelection is a clipboard an app copies to when copied is sent something.
+type fakeSelection struct {
+	text   string
+	copied chan string
+}
+
+func (f *fakeSelection) Copies() (uint64, error) { return 0, nil }
+func (f *fakeSelection) WaitCopy(ctx context.Context, _ uint64) (uint64, error) {
+	select {
+	case f.text = <-f.copied:
+		return 1, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+func (f *fakeSelection) Text() (string, error) { return f.text, nil }
+
+func TestCopySendsWhatTheAppCopied(t *testing.T) {
+	se, owner, first, _ := routedSession(t)
+	se.s.opt.Seat = "owner" // its focus is foot's window
+	sels := map[bool]*fakeSelection{
+		false: {text: "old", copied: make(chan string, 1)},
+		true:  {text: "chrome's", copied: make(chan string, 1)},
+	}
+	se.selection = func(f bool) (selection, error) { return sels[f], nil }
+	sent := make(chan message, 4)
+	se.send = func(m message) { sent <- m }
+	next := func() message {
+		t.Helper()
+		select {
+		case m := <-sent:
+			return m
+		case <-time.After(5 * time.Second):
+			t.Fatal("no answer")
+			return message{}
+		}
+	}
+
+	// In a terminal the shortcut is Ctrl+Shift+C: Ctrl+C would interrupt.
+	sels[false].copied <- "new"
+	se.input([]byte{inCopy, copyPress, 7})
+	if m := next(); m.Type != "clipboard" || m.ID != 7 || m.Text != "new" {
+		t.Errorf("answer = %+v, want the new text", m)
+	}
+	want := []string{"key 29 true", "key 42 true", "key 46 true", "key 46 false", "key 42 false", "key 29 false"}
+	if !reflect.DeepEqual(owner.calls, want) {
+		t.Errorf("keys = %q, want Ctrl+Shift+C", owner.calls)
+	}
+
+	// Nothing copied: never the old text. A newer copy drops one still waiting, which
+	// then says nothing.
+	owner.calls = nil
+	se.input([]byte{inCopy, copyPress, 8})
+	se.input([]byte{inCopy, copyCtrlC, 9})
+	if m := next(); m.ID != 9 || m.Text != "" || m.Message != "" {
+		t.Errorf("Ctrl+C that copied nothing = %+v, want an empty answer to 9", m)
+	}
+	owner.calls = nil
+	se.input([]byte{inCopy, copyThere, 10})
+	if m := next(); m.ID != 10 || m.Text != "new" {
+		t.Errorf("what is there = %+v", m)
+	}
+	se.input([]byte{inCopy, 5, 1}) // no such way
+	se.input([]byte{inCopy, 1})    // short
+	if len(owner.calls) != 0 {
+		t.Errorf("keys = %q, want none", owner.calls)
+	}
+
+	// Chrome's clipboard is the first seat's.
+	se.input([]byte{inButton, 0, 1, 100, 0, 100, 0})
+	se.input([]byte{inButton, 0, 0, 100, 0, 100, 0})
+	se.input([]byte{inCopy, copyThere, 11})
+	if m := next(); m.Text != "chrome's" {
+		t.Errorf("from Chrome = %+v", m)
+	}
+	first.calls = nil
+	sels[true].copied <- "more"
+	se.input([]byte{inCopy, copyPress, 12})
+	if m := next(); m.Text != "more" {
+		t.Errorf("copied in Chrome = %+v", m)
+	}
+	if want := []string{"key 29 true", "key 46 true", "key 46 false", "key 29 false"}; !reflect.DeepEqual(first.calls, want) {
+		t.Errorf("first seat = %q, want Ctrl+C", first.calls)
+	}
+}
+
+func TestOwnersCopyIsCarriedToTheFirstSeatOnce(t *testing.T) {
+	se, _, _, _ := routedSession(t)
+	var set []string
+	se.clipboard = func(first bool, text string) error {
+		set = append(set, fmt.Sprintf("%v %q", first, text))
+		return nil
+	}
+	se.s.ownersText("copied in an app of the owner's", false)
+	se.input([]byte{inButton, 0, 1, 0x58, 0x02, 100, 0}) // press foot: not yet
+	se.input([]byte{inButton, 0, 0, 0x58, 0x02, 100, 0})
+	if len(set) != 0 {
+		t.Errorf("set %q before the owner used Chrome: the agents could read it", set)
+	}
+	for range 2 {
+		se.input([]byte{inButton, 0, 1, 100, 0, 100, 0}) // press Chrome
+		se.input([]byte{inButton, 0, 0, 100, 0, 100, 0})
+	}
+	if want := []string{`true "copied in an app of the owner's"`}; !reflect.DeepEqual(set, want) {
+		t.Errorf("set %q, want %q", set, want)
 	}
 }

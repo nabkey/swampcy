@@ -55,6 +55,8 @@ The page opens `wss://<origin>/ws`. Messages are JSON text, one object each, wit
 | server | `notice` | `message` | Something the page SHOULD show for a moment. |
 | page | `apps` | | Asks for the apps. |
 | server | `apps` | `apps`: each `id`, `name` | The apps installed, sorted by name. |
+| server | `clipboard` | `id`, `text`, `message` | The answer to a copy (`0x08`), with its `id`: the text, or why there is none (empty when a shortcut merely copied nothing). |
+| server | `copied` | | The owner copied something on the desktop. |
 | page | `launch` | `app` | Opens an app, by its desktop file ID, on the owner's desktop. |
 
 - With `-codec auto` (the default) the server MUST choose AV1 when the offer lists
@@ -151,21 +153,38 @@ integers are little-endian; coordinates are pixels of the video frame (`0..width
 | `0x04` key | `u16 code` (Linux evdev keycode), `u8 down` | Press or release a key on the US keymap. |
 | `0x05` text | UTF-8 bytes | Type text (input-method and paste output), on the session's own virtual keyboard, as swampcy's `type` does ([design](design.md#typing-on-its-own-keyboard)). |
 | `0x06` release | (nothing) | Release every key and button the session holds (blur, disconnect). |
-| `0x07` paste | UTF-8 bytes | Paste the viewer's clipboard text: make it the selection of the seat the keys go to, then press Ctrl+V there ([design](design.md#pasting-the-viewers-clipboard)). |
+| `0x07` paste | UTF-8 bytes | Paste the text with the app's paste shortcut, or with no text what the owner copied last ([design](design.md#the-clipboard-both-ways)). |
+| `0x08` copy | `u8 how`, `u8 id` | Send the desktop's clipboard, after: 0 nothing, 1 the app's copy shortcut, 2 Ctrl+C, 3 Ctrl+Shift+C, 4 Ctrl+X. |
+| `0x09` paste as | `u8 shift`, UTF-8 bytes | As `0x07`, pressing Ctrl+V, or Ctrl+Shift+V when `shift` is 1, whatever the app. |
 
-- On `0x07`, the server MUST set the selection of the seat a key would go to at that moment
-  (the first seat for a single-seat app's window, the owner's seat otherwise) through
-  `zwlr_data_control_manager_v1`, offering the text as `text/plain;charset=utf-8`,
-  `text/plain`, `UTF8_STRING`, `STRING` and `TEXT`, and write it whole to each pipe an app
-  sends to read it. Only once the compositor has the selection MUST it press and release
-  Ctrl, V on that seat's keyboard. When the selection cannot be set it MUST press nothing.
-  It MUST keep one data-control connection per seat for its life, reopening it when the
-  session went away, so that a selection outlives the viewer's session.
-- The page MUST send `0x07`, not `0x05`, for a paste: ⌘V (with neither Ctrl nor Alt),
-  which it MUST NOT send to the desktop as keys, letting the browser paste into its hidden
-  textarea instead; the textarea's `insertFromPaste`; and its paste button, which reads
-  `navigator.clipboard`. It MUST release ⌘ on the desktop if it sent it down. A paste larger
-  than the data channel's maximum message size MUST be refused with a notice, not split.
+- The app's shortcuts MUST be Ctrl+C and Ctrl+V, with Shift too when the window is a known
+  terminal's. The shortcuts of `0x07`, `0x08` and `0x09` MUST go through the first seat, seat0's
+  focus lent as for a single-seat app, to every window but a terminal's; with one seat, or
+  no window known, they go where a key would.
+- On `0x07` and `0x09` with text, the server MUST make it the selection of the seat the
+  shortcut goes through, with `zwlr_data_control_manager_v1`, offering it as
+  `text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING` and `TEXT`, and write it
+  whole to each pipe an app sends to read it. Only once the compositor has the selection MUST it
+  press the shortcut. When the selection cannot be set it MUST press nothing. It MUST keep one
+  data-control connection per seat for its life, reopening it when the session went away, so
+  that a selection outlives the viewer's session.
+- On `0x08`, the server MUST answer with `clipboard`. For any `how` but 0 the text MUST be of a
+  selection an app made after the shortcut, within 1.5 s, and never an older one. A newer copy
+  MUST drop one still waiting. Text of 1 MB or more MUST be refused with a message, not cut.
+- The server MUST carry the text the owner copies on one seat to the other: from the first at
+  once, and to the first before the owner's next press or shortcut there. It MUST NOT carry or
+  announce a selection made on the first seat while seat0's focus is not lent. A paste without
+  text through the first seat MUST put the owner's text back when an agent has copied since.
+- The page MUST send `0x07`, not `0x05`, for a paste: ⌘V (with neither Ctrl nor Alt), the
+  textarea's `insertFromPaste`, and its paste button, which reads `navigator.clipboard`. It MUST
+  send Ctrl+V and Ctrl+Shift+V as `0x09`, with its own clipboard's text off a Mac and with none
+  on one. It MUST let the browser paste into its hidden textarea to read the text, and MUST send
+  none when `copied` has come since the page last had focus given to it. A paste larger than the
+  data channel's maximum message size MUST be refused with a notice, not split.
+- The page MUST send ⌘C, Ctrl+C, Ctrl+Shift+C and Ctrl+X as `0x08`, and its copy button as
+  `0x08` with `how` 0, and write the answer to `navigator.clipboard`. It MUST write only for a
+  copy the viewer asked for. It MUST NOT send these shortcuts, or ⌘V and Ctrl+V, as keys, and
+  MUST release on the desktop the modifiers it sent down.
 - A session's virtual pointer and keyboard MUST join the seat `-seat` names, on either
   desktop, so that a viewer never moves the agents' focus; when sway has no such seat, the
   server MUST log it and use the first. The pointer MUST be created on the session's output,

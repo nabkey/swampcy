@@ -86,6 +86,7 @@ type fixed float64 // wl_fixed_t, 24.8
 type wlConn struct {
 	c      *net.UnixConn
 	wmu    sync.Mutex // one request on the socket at a time
+	order  sync.Mutex // held from taking an id to sending it: they must arrive in order
 	mu     sync.Mutex // ids, globals, callbacks
 	nextID uint32
 
@@ -312,12 +313,15 @@ func wireString(b []byte) (string, []byte) {
 // roundtrip waits until the compositor has handled every request sent so far,
 // which is when a protocol error from one of them would have arrived.
 func (w *wlConn) roundtrip() error {
+	w.order.Lock()
 	w.mu.Lock()
 	cb := w.newID()
 	ch := make(chan struct{})
 	w.done[cb] = ch
 	w.mu.Unlock()
-	if err := w.send(wlDisplayID, wlDisplaySync, nil, cb); err != nil {
+	err := w.send(wlDisplayID, wlDisplaySync, nil, cb)
+	w.order.Unlock()
+	if err != nil {
 		return err
 	}
 	select {

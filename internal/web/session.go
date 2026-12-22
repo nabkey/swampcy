@@ -49,6 +49,12 @@ type session struct {
 	newInputs func(first bool) (inputs, error)    // desktop.OpenVirtualInput, or a fake in tests
 	clipboard func(first bool, text string) error // Server.setClipboard, or a fake in tests
 
+	send       func(message)                       // to the page, over its WebSocket
+	selection  func(first bool) (selection, error) // Server.clip, or a fake in tests
+	copyMu     sync.Mutex
+	cancelCopy context.CancelFunc // the copy still being waited for
+	lastInput  atomic.Int64       // when a key or button last went down, in Unix milliseconds
+
 	// Which seat each input goes through, and what the first seat holds.
 	routeMu      sync.Mutex
 	route        *router // nil when there is one seat to use
@@ -120,7 +126,7 @@ func (s *Server) fitOwn(output string, cssW, cssH int, dpr, zoom float64) (scale
 
 // start ends any current session and sets up a new one from an offer, returning
 // it with the answer to send.
-func (s *Server) start(offer message) (*session, message, error) {
+func (s *Server) start(offer message, send func(message)) (*session, message, error) {
 	capability, err := chooseCodec(offer.SDP, s.opt.Codec)
 	if err != nil {
 		return nil, message{}, err
@@ -165,7 +171,7 @@ func (s *Server) start(offer message) (*session, message, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	se := &session{s: s, ctx: ctx, cancel: cancel, width: out.Mode.Width, height: out.Mode.Height, sess: sess,
-		screen: screen, output: out.Name, desks: desks, settle: pressSettle,
+		screen: screen, output: out.Name, desks: desks, settle: pressSettle, send: send,
 		keyframe: make(chan struct{}, 1), codec: strings.TrimPrefix(capability.MimeType, "video/")}
 	if s.opt.Seat != "" && s.opt.Seat != firstSeat && s.opt.SingleSeatApps != nil {
 		se.route = &router{apps: s.opt.SingleSeatApps, output: out.Name, agents: desks["agent"],
@@ -242,6 +248,7 @@ func (s *Server) start(offer message) (*session, message, error) {
 	s.mu.Lock()
 	s.current = se
 	s.mu.Unlock()
+	go s.openClips(sess, se.route != nil)
 	go func() {
 		if err := se.stream(); err != nil && ctx.Err() == nil {
 			s.log().Warn("stream", "err", err)
@@ -522,38 +529,6 @@ func (se *session) device(first bool) inputs {
 	return cur
 }
 
-// setClipboard makes text the selection of the owner's seat, or with first of the
-// first seat, opening the clipboard there on first use and again if the session
-// went away. Without the owner's seat (sway not yet restarted with it), the first
-// seat's is used, as for input.
-func (s *Server) setClipboard(sess desktop.Session, first bool, text string) error {
-	s.clipMu.Lock()
-	defer s.clipMu.Unlock()
-	c := s.clips[first]
-	if c == nil || c.Err() != nil {
-		if c != nil {
-			c.Close()
-		}
-		seat := ""
-		if !first {
-			seat = s.opt.Seat
-		}
-		var err error
-		c, err = desktop.OpenClipboard(sess, seat)
-		if err != nil && seat != "" {
-			c, err = desktop.OpenClipboard(sess, "")
-		}
-		if err != nil {
-			return err
-		}
-		if s.clips == nil {
-			s.clips = map[bool]*desktop.Clipboard{}
-		}
-		s.clips[first] = c
-	}
-	return c.SetText(text)
-}
-
 func (se *session) releaseAll() {
 	se.inMu.Lock()
 	ins := []inputs{se.in}
@@ -581,12 +556,8 @@ const (
 	inText    = 0x05
 	inRelease = 0x06
 	inPaste   = 0x07
-)
-
-// evdev keycodes for the Ctrl+V a paste presses.
-const (
-	keyLeftCtrl = 29
-	keyV        = 47
+	inCopy    = 0x08
+	inPasteAs = 0x09
 )
 
 var buttonNames = []string{"left", "right", "middle"}
@@ -639,6 +610,7 @@ func (se *session) input(m []byte) {
 		first, w := se.firstButtons[b], (*desktop.Window)(nil)
 		if down {
 			first, w = pointer(x, y)
+			se.noteInput(first)
 		}
 		if in = se.device(first); in == nil {
 			return
@@ -685,6 +657,7 @@ func (se *session) input(m []byte) {
 		first := se.firstKeys[code]
 		if down {
 			first = keyboard()
+			se.noteInput(first)
 		}
 		if in = se.device(first); in == nil {
 			return
@@ -703,31 +676,18 @@ func (se *session) input(m []byte) {
 			err = in.TypeText(string(body), 0) // on this viewer's keyboard, whatever the characters
 		}
 	case inPaste:
-		// The viewer's clipboard text: made the selection of the seat their keys
-		// go to now, then pasted there with Ctrl+V, so the app pastes it as it
-		// would any clipboard, newlines and all.
-		if !utf8.Valid(body) || len(body) == 0 {
+		err = se.paste(nil, body)
+	case inPasteAs:
+		if len(body) < 1 {
 			return
 		}
-		first := keyboard()
-		set := se.clipboard
-		if set == nil {
-			set = func(first bool, text string) error { return se.s.setClipboard(se.sess, first, text) }
-		}
-		if err = set(first, string(body)); err != nil {
-			break
-		}
-		if in = se.device(first); in == nil {
+		shift := body[0]&1 != 0
+		err = se.paste(&shift, body[1:])
+	case inCopy:
+		if len(body) < 2 || body[0] > copyCut {
 			return
 		}
-		for _, k := range []struct {
-			code uint32
-			down bool
-		}{{keyLeftCtrl, true}, {keyV, true}, {keyV, false}, {keyLeftCtrl, false}} {
-			if err = in.Key(k.code, k.down); err != nil {
-				break
-			}
-		}
+		se.copy(body[0], int64(body[1]))
 	case inRelease:
 		se.releaseAll()
 		clear(se.firstButtons)

@@ -1,7 +1,9 @@
 package desktop
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
 	"net"
@@ -21,6 +23,12 @@ import (
 // damageAfterFirst as the damage of later frames), and records every other
 // request, with the keymap sent along.
 type fakeCompositor struct {
+	newIDs []uint32 // of callbacks and sources, in the order they arrived
+
+	// copyAs makes a selection as an app would, once a data-control device is there.
+	copyAs    func(text string, mimes ...string)
+	appOffers int
+
 	mu       sync.Mutex
 	requests []wlRequest
 	keymap   string   // the last keymap sent
@@ -83,6 +91,14 @@ func (f *fakeCompositor) serve(t *testing.T, c *net.UnixConn) {
 	f.objects = map[uint32]string{}
 	f.names = map[uint32]string{}
 	f.mu.Unlock()
+	offered := map[uint32][]string{} // by source, the MIME types it comes in
+	announce := func(device, offer uint32, mimes []string) {
+		write(device, dcDeviceDataOffer, words(offer))
+		for _, m := range mimes {
+			write(offer, dcOfferOffer, str(nil, m))
+		}
+		write(device, dcDeviceSelection, words(offer))
+	}
 	var registry uint32
 	var globalNames map[uint32]string // by global, for wl_seat and wl_output
 	var fds []int
@@ -150,6 +166,9 @@ func (f *fakeCompositor) serve(t *testing.T, c *net.UnixConn) {
 				}
 				continue
 			case obj == wlDisplayID && opcode == wlDisplaySync:
+				f.mu.Lock()
+				f.newIDs = append(f.newIDs, args[0])
+				f.mu.Unlock()
 				write(args[0], wlCallbackDone, words(0))
 				continue
 			case obj == registry && opcode == wlRegistryBind:
@@ -178,8 +197,26 @@ func (f *fakeCompositor) serve(t *testing.T, c *net.UnixConn) {
 				f.objects[args[2]] = "pointer"
 			case kind == "zwlr_data_control_manager_v1" && opcode == dcManagerCreateSource:
 				f.objects[args[0]] = "source"
+				f.newIDs = append(f.newIDs, args[0])
 			case kind == "zwlr_data_control_manager_v1" && opcode == dcManagerGetDevice:
 				f.objects[args[0]] = "device"
+				device := args[0]
+				f.copyAs = func(text string, mimes ...string) {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.appOffers++
+					offer := uint32(0xff100000 + f.appOffers)
+					f.objects[offer], f.names[offer] = "offer", text
+					announce(device, offer, mimes)
+				}
+			case kind == "source" && opcode == dcSourceOffer:
+				m, _ := wireString(body)
+				offered[obj] = append(offered[obj], m)
+			case kind == "offer" && opcode == dcOfferReceive && len(fds) > 0:
+				out := os.NewFile(uintptr(fds[0]), "copy")
+				fds = fds[1:]
+				out.WriteString(f.names[obj])
+				out.Close()
 			case kind == "device" && opcode == dcDeviceSetSelection && len(args) == 1:
 				src := args[0]
 				// The previous source is cancelled, as when anything replaces a selection.
@@ -191,8 +228,7 @@ func (f *fakeCompositor) serve(t *testing.T, c *net.UnixConn) {
 				// (0xff000001: a server-made id), then an app pastes it: the source is
 				// sent a pipe and the text read back from it.
 				offer := uint32(0xff000000 + len(f.sources))
-				write(obj, dcDeviceDataOffer, words(offer))
-				write(obj, dcDeviceSelection, words(offer))
+				announce(obj, offer, offered[src])
 				var p [2]int
 				if err := syscall.Pipe(p[:]); err == nil {
 					body := str(nil, "text/plain;charset=utf-8")
@@ -258,6 +294,14 @@ func (f *fakeCompositor) serve(t *testing.T, c *net.UnixConn) {
 		}
 		pending = append([]byte(nil), b...)
 	}
+}
+
+// appCopy makes text the selection, offered as mimes, as an app that copied would.
+func (f *fakeCompositor) appCopy(text string, mimes ...string) {
+	f.mu.Lock()
+	copyAs := f.copyAs
+	f.mu.Unlock()
+	copyAs(text, mimes...)
 }
 
 func startFakeCompositor(t *testing.T, f *fakeCompositor) Session {
@@ -450,8 +494,8 @@ func TestClipboard(t *testing.T) {
 	}
 	// Offered as every text type, in order.
 	offers := f.find(sources[0], dcSourceOffer)
-	if len(offers) != len(textMimeTypes) {
-		t.Errorf("%d offers, want %d", len(offers), len(textMimeTypes))
+	if want := len(textMimeTypes) + 1; len(offers) != want { // and swampcy's own mark
+		t.Errorf("%d offers, want %d", len(offers), want)
 	}
 	// The first source, cancelled when the second replaced it, is destroyed; the
 	// second, still the selection, is not.
@@ -479,5 +523,80 @@ func TestClipboard(t *testing.T) {
 	f.mu.Unlock()
 	if seat != "seat0" {
 		t.Errorf("device on seat %q, want seat0", seat)
+	}
+}
+
+func TestClipboardCountsOnlyAppsCopies(t *testing.T) {
+	f := &fakeCompositor{}
+	c, err := OpenClipboard(startFakeCompositor(t, f), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.SetText("swampcy's own"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.Copies(); n != 0 || err != nil {
+		t.Fatalf("Copies after SetText = %d, %v; want 0: no app copied", n, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := c.WaitCopy(ctx, 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("WaitCopy with nothing copied = %v, want the deadline", err)
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		f.appCopy("from an app", "text/plain")
+	}()
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if n, err := c.WaitCopy(ctx, 0); n != 1 || err != nil {
+		t.Fatalf("WaitCopy = %d, %v; want 1", n, err)
+	}
+	if s, err := c.Text(); s != "from an app" || err != nil {
+		t.Errorf("Text = %q, %v", s, err)
+	}
+	f.appCopy("", "image/png")
+	if n, err := c.Copies(); n != 2 || err != nil {
+		t.Errorf("Copies = %d, %v; want 2", n, err)
+	}
+	if s, err := c.Text(); s != "" || err != nil {
+		t.Errorf("Text of a picture = %q, %v; want none", s, err)
+	}
+	// The session going away ends a wait.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		c.Close()
+	}()
+	if _, err := c.WaitCopy(ctx, 2); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("WaitCopy on a closed clipboard = %v, want why it closed", err)
+	}
+}
+
+// A compositor refuses an object id that comes before one lower than it.
+func TestClipboardSendsNewIDsInOrder(t *testing.T) {
+	f := &fakeCompositor{}
+	c, err := OpenClipboard(startFakeCompositor(t, f), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			for range 100 {
+				if i == 0 {
+					_ = c.SetText("x")
+				} else {
+					_, _ = c.Copies()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.IsSorted(f.newIDs) {
+		t.Error("ids of new objects arrived out of order")
 	}
 }
