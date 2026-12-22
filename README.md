@@ -109,6 +109,25 @@ It listens on loopback only and lets in the one Tailscale login given, trusting 
 machine's Tailscale address. It assumes a single-user machine: anything that can reach its
 loopback port can claim to be you.
 
+## Keeping agents in hand
+
+- **Pause.** ⏸ in `swampcy web`, or `swampcy pause` in a shell, refuses every tool that acts,
+  for every agent, until ▶ or `swampcy resume`. Typing under way stops; looking still works, and
+  so does your own input.
+- **Site limits.** Add `limits` to `sites.json` by hand; no tool changes them. On a `read_only`
+  site agents can look and scroll. On a `blocked` one they can do neither, and get no screenshot
+  while it shows. `"*"` is every other site, and `allowed` makes an exception.
+
+  ```json
+  { "limits": { "mybank.com": "blocked", "*": "read_only", "localhost:3000": "allowed" } }
+  ```
+- **A record.** `~/.local/state/swampcy/actions.jsonl` (`-action-log`) has a line for each action:
+  when, which tool, app and site, and whether it worked. It never has what was typed.
+
+These catch an agent that goes wrong, not one set on getting out: with a shell of its own it runs
+as you and can undo them. Limits also need the browser to tell the accessibility bus its page's
+address; a page whose address swampcy cannot read is not limited.
+
 ## What doesn't work yet
 
 - libaom's and OpenH264's struct layouts are generated from their headers (libaom 3.8 to 3.15,

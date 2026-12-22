@@ -156,9 +156,9 @@ no session of its own and serves nothing on the network.
   `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and `ACCESSIBILITY_ENABLED=1` set. Before starting it,
   it MUST press a lone modifier (`Shift_L`) on its own keyboard, so that the seat has a live
   active keyboard: Chrome segfaults at start-up when the seat's last-used keyboard has gone,
-  as it has whenever another swampcy session has exited. A command whose first word is Chrome or
-  Chromium (`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `chrome`)
-  MUST get `--force-renderer-accessibility` after that word unless it already has it; Chrome
+  as it has whenever another swampcy session has exited. A command that starts Chrome,
+  Chromium, Brave or Edge, by name or with `flatpak run`, after any `env` and variables set for it,
+  MUST get `--force-renderer-accessibility` after the browser's name unless it already has it; Chrome
   154 otherwise shows AT-SPI only its frame. It SHOULD wait up to
   `wait_ms` (default 5000) for a window that was not there before, and report it, preferring
   one owned by the process it started. When the command's shell exits with an error before any
@@ -191,6 +191,15 @@ no session of its own and serves nothing on the network.
 - The file MUST be read again whenever its size or modification time has changed, written
   by rename with mode 0600, and never written over while it does not parse. While it does
   not parse, the settings last read from it MUST stay in force.
+- The file MAY hold `"limits": {"<site>": "allowed"|"read_only"|"blocked"}`, matched to sites as
+  above, except that `"*"` does not hold for a window with no site. No tool MAY change them.
+  On a `read_only` site every tool that acts MUST be refused but `move`, `scroll` and
+  `scroll_to`. On a `blocked` one those MUST be refused too, and so MUST reading its window's
+  widgets, and any picture or replay frame of a screen that shows it. `focus_window`,
+  `move_window`, `close_window` and `launch` MUST always be let through, as the way out, and
+  `mouse_up` MUST release in place where it may not move. The site MUST be asked of the
+  browser afresh for each check. A limit that is none of the three makes the file one that
+  does not parse; when no version of the file has parsed, acting MUST be refused.
 - `site_settings` MUST say what holds for the site the focused window shows (or the `site`
   given) and which setting says so, list every setting, say what holds without one, and name
   the file. `set_site_settings` MUST set a site's switch from `as_human`, or with `remove`
@@ -355,7 +364,22 @@ no session of its own and serves nothing on the network.
 - As an MCP server (no subcommand), swampcy MUST NOT open any network listener. Its protocol
   is stdin and stdout only. `swampcy web` is specified in [web.md](web.md).
 - It MUST log to stderr: each tool's name, duration and error. It MUST NOT log tool
-  arguments, which may hold typed text.
+  arguments, which may hold typed text. The log of launched apps' output MUST NOT hold their
+  commands either, and MUST be emptied at a launch that finds it over 8 MB.
+- It MUST append a JSON line to `-action-log` (default `$XDG_STATE_HOME/swampcy/actions.jsonl`,
+  mode 0600; empty for none) for each call of a tool that acts, a batch's steps included: the
+  time, process id, tool, window id, app, site, result (`ok`, `failed` or `refused`) and
+  duration. It MUST NOT hold arguments, window titles or error texts. Past 10 MB the file is
+  renamed to end in `.1`, over the one before.
+
+### Pausing
+
+- While `$XDG_RUNTIME_DIR/swampcy/paused` exists, or cannot be looked for, every tool that acts
+  MUST be refused, on every seat, and tools that only look MUST work. `swampcy pause` makes the
+  file and `swampcy resume` removes it.
+- A pause MUST stop a call under way or waiting for the input lock before its next motion, press
+  or stroke, but for a `key` with `hold_ms`, which ends by itself. It MUST NOT keep a button or
+  modifier from being released.
 - `-version` MUST print the commit the binary was built from (Go's `vcs.revision`, else the
   module version) and exit.
 

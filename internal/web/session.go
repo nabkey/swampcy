@@ -131,6 +131,8 @@ func (s *Server) start(offer message, send func(message)) (*session, message, er
 	if err != nil {
 		return nil, message{}, err
 	}
+	s.starting.Lock()
+	defer s.starting.Unlock()
 	sess, err := s.live.Session()
 	if err != nil {
 		return nil, message{}, err

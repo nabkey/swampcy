@@ -458,8 +458,15 @@ func TestWithChromeA11y(t *testing.T) {
 		"/usr/bin/google-chrome-stable":                                     "/usr/bin/google-chrome-stable --force-renderer-accessibility",
 		"chromium --force-renderer-accessibility https://example.com":       "chromium --force-renderer-accessibility https://example.com",
 		"google-chrome --user-data-dir=/x --no-first-run https://a.b/c?d=e": "google-chrome --force-renderer-accessibility --user-data-dir=/x --no-first-run https://a.b/c?d=e",
-		"gnome-calculator":         "gnome-calculator",
-		"code --enable-features=x": "code --enable-features=x",
+		"gnome-calculator":                                "gnome-calculator",
+		"brave-browser https://a.b":                       "brave-browser --force-renderer-accessibility https://a.b",
+		"microsoft-edge":                                  "microsoft-edge --force-renderer-accessibility",
+		"env LANG=de_DE.UTF-8 google-chrome x":            "env LANG=de_DE.UTF-8 google-chrome --force-renderer-accessibility x",
+		"A=1  chromium 'a  b'":                            "A=1  chromium --force-renderer-accessibility 'a  b'",
+		"flatpak run --branch=stable com.brave.Browser x": "flatpak run --branch=stable com.brave.Browser --force-renderer-accessibility x",
+		"flatpak run org.gnome.Calculator":                "flatpak run org.gnome.Calculator",
+		"echo chromium":                                   "echo chromium",
+		"code --enable-features=x":                        "code --enable-features=x",
 	} {
 		if got := withChromeA11y(in); got != want {
 			t.Errorf("withChromeA11y(%q) = %q, want %q", in, got, want)

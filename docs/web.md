@@ -46,9 +46,11 @@ The page opens `wss://<origin>/ws`. Messages are JSON text, one object each, wit
 | From | `type` | Fields | Meaning |
 |---|---|---|---|
 | page | `offer` | `sdp`, `screen`, and with `own`: `width`, `height`, `dpr`, `zoom` | An SDP offer with one receive-only video transceiver and a data channel labelled `input`. Candidates MAY be absent. `screen` is the desktop asked for, `agent` or `own`; for `own`, the page's size in CSS pixels, its pixel ratio, and the zoom wanted (0 for the most). |
-| server | `answer` | `sdp`, `codec`, `width`, `height`, `screen`, `screens`, `files`, and for `own`: `zoom`, `maxZoom` | The answer, with all of the server's candidates in it (no trickle); the codec chosen (`AV1` or `H264`); the screen's size in device pixels; the desktop given; the desktops there are; whether there are files to send and get; and the owner's desktop's zoom and the most it could be. |
+| server | `answer` | `sdp`, `codec`, `width`, `height`, `screen`, `screens`, `files`, `paused`, and for `own`: `zoom`, `maxZoom` | The answer, with all of the server's candidates in it (no trickle); the codec chosen (`AV1` or `H264`); the screen's size in device pixels; the desktop given; the desktops there are; whether there are files to send and get; whether the agents are paused; and the owner's desktop's zoom and the most it could be. |
 | server | `error` | `message` | The session cannot start; the socket closes after it. |
 | page | `keyframe` | | Asks for a keyframe now (also available as RTCP PLI). |
+| page | `pause` | `paused` | Pauses the agents, or lets them go on ([spec](spec.md#pausing)). |
+| server | `paused` | `paused` | Whether they are paused now, in answer to `pause`. |
 | page | `windows` | | Asks for the windows. |
 | server | `windows` | `windows`: each `id`, `title`, `app`, `screen` | Every window, and the desktop it is on (`agent`, `own`, or another output's name). |
 | page | `move` | `id`, `to` | Moves a window to a desktop. The server answers with `windows`, after a `notice` if it could not. |
@@ -64,7 +66,8 @@ The page opens `wss://<origin>/ws`. Messages are JSON text, one object each, wit
   Constrained Baseline (`42e01f`, `42001f`). `-codec av1` MUST allow only AV1 and
   `-codec h264` only H.264. When the offer lists nothing allowed, the server MUST answer
   with an `error`.
-- One viewer at a time: a new session MUST end the previous one.
+- One viewer at a time: a new session MUST end the previous one, also when two are set up at
+  once.
 - The page SHOULD order its codec preferences AV1, H.264 High, H.264 Constrained Baseline
   with `setCodecPreferences`, leaving out the rest.
 

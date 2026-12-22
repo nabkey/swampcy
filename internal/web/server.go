@@ -101,6 +101,10 @@ type Server struct {
 	estimators chan cc.BandwidthEstimator
 	newPeer    sync.Mutex
 
+	// starting is held while a session is set up, so that of two viewers who come at
+	// once the second ends the first.
+	starting sync.Mutex
+
 	mu      sync.Mutex
 	current *session
 }
@@ -282,6 +286,9 @@ type message struct {
 	MaxZoom float64 `json:"maxZoom,omitempty"`
 	// Files, in the answer, says that the page can send and get files.
 	Files bool `json:"files,omitempty"`
+	// Paused, in an answer and in pause and paused messages, is whether the agents
+	// are, or are to be.
+	Paused bool `json:"paused,omitempty"`
 	// Text, in a clipboard message, is what was copied on the desktop.
 	Text string `json:"text,omitempty"`
 }
@@ -334,7 +341,7 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer sess.end()
-	answer.Type, answer.Files = "answer", s.opt.Files != ""
+	answer.Type, answer.Files, answer.Paused = "answer", s.opt.Files != "", s.live.Paused()
 	if err := send(answer); err != nil {
 		return
 	}
@@ -360,6 +367,12 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request) {
 		switch m.Type {
 		case "keyframe":
 			sess.requestKeyframe()
+		case "pause":
+			if err := s.live.SetPaused(m.Paused); err != nil {
+				s.log().Warn("pause", "err", err)
+				_ = send(message{Type: "notice", Message: "could not: " + pathless(err).Error()})
+			}
+			_ = send(message{Type: "paused", Paused: s.live.Paused()}) // as it is, whatever was asked
 		case "windows":
 			_ = send(message{Type: "windows", Windows: sess.windows()})
 		case "move":

@@ -176,7 +176,7 @@ func (d *Desktop) findText(ctx context.Context, in findTextArgs) (*mcp.CallToolR
 		}
 	}
 	scale := min(ocrScale, float64(ocrMaxEdge)/float64(max(r.Width, r.Height)))
-	img, _, err := d.Screen.Capture(ctx, &r, scale)
+	img, _, err := d.capture(ctx, r, scale)
 	if err != nil {
 		return nil, err
 	}

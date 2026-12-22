@@ -705,8 +705,8 @@ web what you could, which is much of what makes it useful. If you do it:
   swampcy has no screenshot classifier; do not assume one.
 - **The cookies are readable by anything running as that user.** Copying the profile copies
   the sessions.
-- **The record is the agents' transcripts.** There is no separate log of what was done in the
-  browser. The sites' own account activity pages are the other side of it.
+- **The record is the agents' transcripts, and the action log,** which says when a tool acted, in
+  which app and on which site, but not what it did there. The sites' own account activity pages are the other side of it.
 - **A sign-in on your desktop is the agents' too,** since it is the same browser and profile.
 - **Undoing it is signing out**, or deleting the browser's profile. Restoring a VM snapshot
   does not undo sessions made after it.
@@ -714,7 +714,21 @@ web what you could, which is much of what makes it useful. If you do it:
 The safe default is not to sign in to anything that matters. The case against is strongest
 on a machine anyone else can reach.
 
+## Pausing, and limits on sites
+
+A person watching an agent go wrong could only watch, or take the keyboard and race it. A pause is
+a file in the runtime directory, because the viewer and each agent's server are separate
+processes with nothing else in common. It is checked before a tool starts and again at each
+motion, press and stroke, since a drag or a paragraph typed as a person would goes on for a while.
+
+Limits use the site swampcy already works out for acting as a person. They live in the same
+file, but `set_site_settings` only carries them over: a limit the agent could lift is no limit.
+
 ## Known limits
+
+- **A pause and the site limits are not a sandbox.** An agent with a shell runs as you and can
+  remove the file or edit the settings. A page whose address the browser does not give the
+  accessibility bus is not limited, and a page can change between the check and the click.
 
 - **`swampcy web` trusts the `Tailscale-User-Login` header from anything that can reach its
   loopback port.** `tailscale serve` sets that header honestly, but any local process can
