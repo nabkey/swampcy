@@ -76,6 +76,9 @@ type Desktop struct {
 	ClipboardText    func() (string, error)
 	SetClipboardText func(string) error
 
+	// ReadText, when set, reads the words in a picture, for find_text.
+	ReadText func(ctx context.Context, img []byte) ([]Word, error)
+
 	// Human plans the input of tools asked to act as a person would; Server makes
 	// one when there is none. AsHuman makes that every tool's default.
 	Human   *Human
@@ -119,7 +122,11 @@ const instructions = `swampcy drives a headless sway desktop: a screen nobody el
 - Actions return without a screenshot. Pass screenshot:true on the action whose result you need to see: it waits for the screen to settle and returns the picture in the same call. Do not take one after every step.
 - When several steps need no look in between (click a field, type, press Return), send them as one batch.
 - After something slow (a page load, a dialog opening), use wait_for rather than repeated screenshots.
-- There may be other screens, such as the owner's: windows says which screen each window is on, and move_window moves one between screens (to hand the owner a window, or take one back).`
+- There may be other screens, such as the owner's: windows says which screen each window is on, and move_window moves one between screens (to hand the owner a window, or take one back).
+- Where input in the wrong window would do harm, pass expect_window: the call is refused, pressing nothing, when another window would get it.`
+
+const ocrInstructions = `
+- When an app has no accessibility tree, find_text reads the screen's text and says where to click.`
 
 const humanInstructions = `
 - Tools can act as a person's hand would (as_human): the pointer travels to each point along a wavering path, sometimes past it and back, and lands a pixel or two off; typing is at a person's pace, with the odd wrong letter backspaced and typed again; click_element, set_text, scroll_to and set_value use the pointer, wheel and keys. Use it on a site that balks at instant, exact input, and on an app under test that should get the events its users send. It takes longer, so batch steps, and paste long text with clipboard_set and ctrl+v. Pass typos:false to type where one wrong key would do harm (an app with single-key shortcuts, a terminal mid-command).`
@@ -135,7 +142,11 @@ func (d *Desktop) Server(version string) *mcp.Server {
 	if d.Human == nil {
 		d.Human = NewHuman(0)
 	}
-	instructions := instructions + humanInstructions
+	instructions := instructions
+	if d.ReadText != nil {
+		instructions += ocrInstructions
+	}
+	instructions += humanInstructions
 	if d.Sites != nil {
 		instructions += sitesInstructions
 	}
@@ -151,6 +162,11 @@ func (d *Desktop) Server(version string) *mcp.Server {
 	add(d, s, &mcp.Tool{Name: "zoom", Annotations: ro,
 		Description: "Magnify part of the screen, to read small text or aim at a small target. The rectangle is in screenshot pixels; coordinates for other tools stay in the full screenshot's pixels."},
 		d.zoom)
+	if d.ReadText != nil {
+		add(d, s, &mcp.Tool{Name: "find_text", Annotations: ro,
+			Description: "Find text on the screen by reading its picture (OCR), and where it is, in screenshot pixels. For apps with no accessibility tree, and text drawn in images; find_elements is quicker and exact where it works. Letters may be misread."},
+			d.findText)
+	}
 	add(d, s, &mcp.Tool{Name: "click",
 		Description: "Click at a point in screenshot pixels. button is left (default), right or middle; count 2 double-clicks, 3 triple-clicks; modifiers (ctrl, shift, ctrl+shift) are held for the click."},
 		d.click)
@@ -257,6 +273,38 @@ func (a After) shotAfter() bool { return a.Screenshot }
 // Humanly is embedded in the arguments of tools that can act as a person would.
 type Humanly struct {
 	AsHuman *bool `json:"as_human,omitempty" jsonschema:"act as a person's hand would (true) or at once and exactly (false), for this call. Default: the setting of the site the window shows (site_settings), else whether the server runs with -as-human"`
+}
+
+// Expecting is embedded in the arguments of tools whose input goes to whichever
+// window is there.
+type Expecting struct {
+	Expect int64 `json:"expect_window,omitempty" jsonschema:"window id: press nothing and fail unless this is the window that would get it"`
+}
+
+// check returns an error unless the window that would get input is the one
+// expected: the one drawn at a point of the layout, or with no point the one with
+// focus. A menu is no window of its own: it is taken for the window under it.
+func (d *Desktop) check(e Expecting, at ...int) error {
+	if e.Expect == 0 {
+		return nil
+	}
+	tree, err := d.Sway.Tree()
+	if err != nil {
+		return err
+	}
+	var w *Window
+	if len(at) == 2 {
+		w = topAt(tree, at[0], at[1])
+	} else {
+		w = tree.FocusedWindow()
+	}
+	switch {
+	case w == nil:
+		return fmt.Errorf("nothing was pressed: expected window %d, and no window would get it", e.Expect)
+	case w.ID != e.Expect:
+		return fmt.Errorf("nothing was pressed: expected window %d, and window %d %q (%s) would get it", e.Expect, w.ID, w.Name, w.App())
+	}
+	return nil
 }
 
 // page is the site a browser window was seen showing, under what title and when.
@@ -717,6 +765,7 @@ type clickArgs struct {
 	Mods   string `json:"modifiers,omitempty" jsonschema:"keys held during the click: ctrl, shift, alt, super, or several joined with +"`
 	After
 	Humanly
+	Expecting
 }
 
 func (d *Desktop) click(ctx context.Context, in clickArgs) (*mcp.CallToolResult, error) {
@@ -742,7 +791,7 @@ func (d *Desktop) click(ctx context.Context, in clickArgs) (*mcp.CallToolResult,
 		// A hand does not land on the pixel it aims at.
 		x, y = d.Human.Near(x, y, 2)
 	}
-	if err := d.clickAt(ctx, g, x, y, button, count, mods, human, 0); err != nil {
+	if err := d.clickAt(ctx, g, x, y, button, count, mods, human, 0, in.Expecting); err != nil {
 		return nil, err
 	}
 	with := ""
@@ -882,7 +931,7 @@ func (d *Desktop) glide(ctx context.Context, g Geometry, x, y int, width float64
 
 // clickAt clicks at a point of the layout. As a person would (human), the pointer
 // glides there, to a target width pixels wide, and the pauses are a hand's.
-func (d *Desktop) clickAt(ctx context.Context, g Geometry, x, y int, button string, count int, mods []string, human bool, width float64) error {
+func (d *Desktop) clickAt(ctx context.Context, g Geometry, x, y int, button string, count int, mods []string, human bool, width float64, expect Expecting) error {
 	defer d.lock(ctx)()
 	nap := func(fixed time.Duration, drawn func() time.Duration) {
 		if human {
@@ -899,6 +948,9 @@ func (d *Desktop) clickAt(ctx context.Context, g Geometry, x, y int, button stri
 		return err
 	}
 	nap(settleAfterMove, d.Human.Dwell)
+	if err := d.check(expect, x, y); err != nil {
+		return err
+	}
 	return d.withMods(ctx, mods, human, func() error {
 		for i := range count {
 			if i > 0 {
@@ -959,6 +1011,7 @@ type dragArgs struct {
 	HoldMS int        `json:"hold_ms,omitempty" jsonschema:"pause after pressing and before moving, at most 5000"`
 	After
 	Humanly
+	Expecting
 }
 
 // dragSteps is how many intermediate points a drag passes through; apps that
@@ -995,6 +1048,9 @@ func (d *Desktop) drag(ctx context.Context, in dragArgs) (*mcp.CallToolResult, e
 			return nil, err
 		}
 		d.Human.Nap(d.Human.Dwell())
+		if err := d.check(in.Expecting, x1, y1); err != nil {
+			return nil, err
+		}
 		if err := d.Pointer.Press(button); err != nil {
 			return nil, err
 		}
@@ -1011,6 +1067,9 @@ func (d *Desktop) drag(ctx context.Context, in dragArgs) (*mcp.CallToolResult, e
 			return nil, err
 		}
 		time.Sleep(settleAfterMove)
+		if err := d.check(in.Expecting, x1, y1); err != nil {
+			return nil, err
+		}
 		if err := d.Pointer.Press(button); err != nil {
 			return nil, err
 		}
@@ -1040,14 +1099,23 @@ type buttonAtArgs struct {
 	Button string `json:"button,omitempty" jsonschema:"left (default), right or middle"`
 	After
 	Humanly
+	Expecting
 }
 
 func (d *Desktop) mouseDown(ctx context.Context, in buttonAtArgs) (*mcp.CallToolResult, error) {
 	return d.button(ctx, in, true)
 }
 
-func (d *Desktop) mouseUp(ctx context.Context, in buttonAtArgs) (*mcp.CallToolResult, error) {
-	return d.button(ctx, in, false)
+type buttonUpArgs struct {
+	X      *int   `json:"x,omitempty" jsonschema:"in screenshot pixels"`
+	Y      *int   `json:"y,omitempty" jsonschema:"in screenshot pixels"`
+	Button string `json:"button,omitempty" jsonschema:"left (default), right or middle"`
+	After
+	Humanly
+}
+
+func (d *Desktop) mouseUp(ctx context.Context, in buttonUpArgs) (*mcp.CallToolResult, error) {
+	return d.button(ctx, buttonAtArgs{X: in.X, Y: in.Y, Button: in.Button, After: in.After, Humanly: in.Humanly}, false)
 }
 
 func (d *Desktop) button(ctx context.Context, in buttonAtArgs, down bool) (*mcp.CallToolResult, error) {
@@ -1084,6 +1152,11 @@ func (d *Desktop) button(ctx context.Context, in buttonAtArgs, down bool) (*mcp.
 			return nil, err
 		}
 		pause()
+		if down {
+			if err := d.check(in.Expecting, x, y); err != nil {
+				return nil, err
+			}
+		}
 		where = fmt.Sprintf(" at (%d,%d)", *in.X, *in.Y)
 	}
 	if down {
@@ -1108,6 +1181,7 @@ type scrollArgs struct {
 	Mods      string `json:"modifiers,omitempty" jsonschema:"keys held while scrolling, e.g. ctrl"`
 	After
 	Humanly
+	Expecting
 }
 
 func (d *Desktop) scroll(ctx context.Context, in scrollArgs) (*mcp.CallToolResult, error) {
@@ -1155,6 +1229,9 @@ func (d *Desktop) scroll(ctx context.Context, in scrollArgs) (*mcp.CallToolResul
 	} else if err := d.arrive(g, x, y); err != nil {
 		return nil, err
 	}
+	if err := d.check(in.Expecting, x, y); err != nil {
+		return nil, err
+	}
 	if err := d.withMods(ctx, mods, human, wheel); err != nil {
 		return nil, err
 	}
@@ -1166,10 +1243,14 @@ type typeArgs struct {
 	Typos *bool  `json:"typos,omitempty" jsonschema:"when typing as a person would: now and then hit a wrong letter, notice, and backspace it away (default true). The text ends up exact either way; pass false where one wrong key would do harm"`
 	After
 	Humanly
+	Expecting
 }
 
 func (d *Desktop) typeText(ctx context.Context, in typeArgs) (*mcp.CallToolResult, error) {
 	defer d.lock(ctx)()
+	if err := d.check(in.Expecting); err != nil {
+		return nil, err
+	}
 	if d.human(ctx, in.Humanly, nil) {
 		slips, err := d.typeHuman(ctx, in.Text, in.Typos == nil || *in.Typos)
 		if err != nil {
@@ -1205,6 +1286,7 @@ type keyArgs struct {
 	HoldMS int    `json:"hold_ms,omitempty" jsonschema:"hold the one key or shortcut given down this long, at most 10000"`
 	After
 	Humanly
+	Expecting
 }
 
 func (d *Desktop) key(ctx context.Context, in keyArgs) (*mcp.CallToolResult, error) {
@@ -1220,6 +1302,9 @@ func (d *Desktop) key(ctx context.Context, in keyArgs) (*mcp.CallToolResult, err
 		return nil, errors.New("hold_ms must be between 0 and 10000")
 	}
 	defer d.lock(ctx)()
+	if err := d.check(in.Expecting); err != nil {
+		return nil, err
+	}
 	if in.HoldMS > 0 {
 		if len(combos) != 1 || repeat != 1 {
 			return nil, errors.New("hold_ms holds one key or shortcut, once")
@@ -1612,14 +1697,14 @@ func (d *Desktop) clickElement(ctx context.Context, in elementArgs) (*mcp.CallTo
 	}
 	if human {
 		x, y := d.Human.Within(r)
-		if err := d.clickAt(ctx, g, x, y, "left", 1, nil, true, float64(min(r.Width, r.Height))); err != nil {
+		if err := d.clickAt(ctx, g, x, y, "left", 1, nil, true, float64(min(r.Width, r.Height)), Expecting{}); err != nil {
 			return nil, err
 		}
 		s := g.ToShot(Rect{X: x, Y: y})
 		return text("Clicked %s with the pointer at (%d,%d).", in.Ref, s.X, s.Y), nil
 	}
 	x, y := r.X+r.Width/2, r.Y+r.Height/2
-	if err := d.clickAt(ctx, g, x, y, "left", 1, nil, false, 0); err != nil {
+	if err := d.clickAt(ctx, g, x, y, "left", 1, nil, false, 0, Expecting{}); err != nil {
 		return nil, err
 	}
 	s := g.ToShot(Rect{X: x, Y: y})
@@ -1762,7 +1847,7 @@ func (d *Desktop) setText(ctx context.Context, in setTextArgs) (*mcp.CallToolRes
 			return nil, err
 		}
 		x, y := d.Human.Within(r)
-		if err := d.clickAt(ctx, g, x, y, "left", 1, nil, true, float64(min(r.Width, r.Height))); err != nil {
+		if err := d.clickAt(ctx, g, x, y, "left", 1, nil, true, float64(min(r.Width, r.Height)), Expecting{}); err != nil {
 			return nil, err
 		}
 		d.Human.Nap(d.Human.Beat())
@@ -2005,7 +2090,7 @@ func (d *Desktop) slideTo(ctx context.Context, ref string, v float64) (now, note
 		jx, jy := d.Human.Near(x, y, 2)
 		x, y = min(max(jx, r.X), r.X+r.Width-1), min(max(jy, r.Y), r.Y+r.Height-1)
 	}
-	if err := d.clickAt(ctx, g, x, y, "left", 1, nil, true, float64(min(r.Width, r.Height))); err != nil {
+	if err := d.clickAt(ctx, g, x, y, "left", 1, nil, true, float64(min(r.Width, r.Height)), Expecting{}); err != nil {
 		return "", "", err
 	}
 	// An app tells the accessibility bus its new value a moment after it has it:

@@ -14,6 +14,8 @@ the design has known limits.
 - [A named seat and a named output](#a-named-seat-and-a-named-output)
 - [Coordinates and screenshots](#coordinates-and-screenshots)
 - [Accessibility through AT-SPI](#accessibility-through-at-spi)
+- [Reading the screen's text](#reading-the-screens-text)
+- [Saying which window is meant](#saying-which-window-is-meant)
 - [Acting as a person](#acting-as-a-person)
 - [Fewer round trips](#fewer-round-trips)
 - [Dependencies](#dependencies)
@@ -23,6 +25,7 @@ the design has known limits.
 - [Zoom](#zoom)
 - [Single-seat apps through seat0](#single-seat-apps-through-seat0)
 - [Pasting the viewer's clipboard](#pasting-the-viewers-clipboard)
+- [Files to and from the desktop](#files-to-and-from-the-desktop)
 - [Replays](#replays)
 - [Signing a browser in](#signing-a-browser-in)
 - [Known limits](#known-limits)
@@ -217,6 +220,28 @@ window at a time, the rest as tabs behind it. An element of a window behind has 
 other, so clicking there once pressed something in the app in front, and `set_text` as a person
 typed over it. The element's window is now brought forward first, and a click that would still
 land in another window is refused.
+
+## Reading the screen's text
+
+Some apps put nothing on the accessibility bus: terminals, games, canvases, remote desktops. An
+agent then has only the picture, and models place small text less well than they read it.
+`find_text` runs tesseract on a capture and answers with where the words are.
+
+tesseract is a program swampcy runs when it is there, as it runs grim, not a library it needs.
+It is made for scanned pages, so it gets the screen at 2.5 times the size, and is told to look
+for text anywhere rather than for a page's columns. In a try on a terminal at the default font
+size, a whole 1280×800 screen took 0.6 s and part of one 0.1 s, and one capital at the left
+edge was missed. So a search that finds nothing says that letters may have been misread, and
+how many words were.
+
+## Saying which window is meant
+
+A click goes to whatever is at the point, and keys to whatever has focus, when they arrive. A
+dialog can open between the screenshot and the click, and another agent on the same screen can
+take the focus between two calls. Mostly that is a wasted step. Where it is not (`ctrl+w`,
+Return in a chat), `expect_window` names the window the agent means. The check is made under the
+input lock, after the pointer has arrived and just before the press, so another swampcy cannot
+come between. An app that opens a window of its own in the last few milliseconds still can.
 
 ## Acting as a person
 
@@ -588,6 +613,22 @@ back out of the desktop. What you paste stays in that seat's clipboard until som
 replaces it. On seat0 that is the agents' seat, so an agent can read the last thing you pasted
 into Chrome. Do not paste a secret there and leave an agent working on the desktop.
 
+## Files to and from the desktop
+
+Getting a photo from a phone into an upload form on the desktop, or a download back out, took a
+second tool. The page now does both, for one directory.
+
+One directory, not the file system: the page is for the owner, who could reach every file some
+other way, but a browser left open should not be a file manager. Go's `os.Root` opens each file,
+so neither a name nor a symbolic link leads out of it. Files are sent back only as attachments,
+because an HTML file opened on the page's own origin could drive the desktop. An upload checks
+`Origin` as the WebSocket does, or any site open in the owner's browser could put files on the
+machine.
+
+They go over HTTPS through `tailscale serve`, not the WebRTC data channel, whose messages are
+small and share the way with input. The agents run as the same user, so they can read what is
+sent and leave files to be fetched.
+
 ## Replays
 
 When an agent does something on the screen, a person may want to see what happened, not only
@@ -690,6 +731,9 @@ on a machine anyone else can reach.
 - **The launcher can move the wrong window.** A single-instance app may raise an existing
   window on the agents' desktop instead of opening one; another window of the same app opened
   in the three minutes after a launch is moved too.
+- **`find_text` misreads some letters**, small ones most, and sees only what is on the screen.
+- **`expect_window` does not know menus**: sway does not list them, so one is taken for the
+  window under it.
 - **Paste is text only, at most one data-channel message, and one way.** ⌘V also presses and
   releases Super on the remote, because the page sends ⌘ before it knows V will follow.
 - **Restarting sway closes every app on both desktops.**

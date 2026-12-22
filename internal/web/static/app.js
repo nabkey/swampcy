@@ -19,13 +19,15 @@ const keysEl = $('keys');
 const kbd = $('kbd');
 const btn = {
   kbd: $('b-kbd'), fit: $('b-fit'), drag: $('b-drag'), keys: $('b-keys'),
-  stats: $('b-stats'), more: $('b-more'), paste: $('b-paste'), desk: $('b-desk'), wins: $('b-wins'), apps: $('b-apps'), zoom: $('b-zoom'),
+  stats: $('b-stats'), more: $('b-more'), paste: $('b-paste'), desk: $('b-desk'), wins: $('b-wins'), apps: $('b-apps'), zoom: $('b-zoom'), files: $('b-files'),
 };
 const chooser = $('chooser');
 const winsEl = $('wins');
 const appsEl = $('apps');
+const filesEl = $('files');
+const pick = $('pick');
 // The page's own panels and buttons over the stage, whose input is not the desktop's.
-const onUI = (e) => !!e.target.closest?.('#fit, #chooser, #wins, #apps');
+const onUI = (e) => !!e.target.closest?.('#fit, #chooser, #wins, #apps, #files');
 
 const coarse = matchMedia('(pointer: coarse)').matches;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -874,7 +876,10 @@ new ResizeObserver(() => {
 }).observe(stage);
 
 function showWins(open) {
-  if (open) showApps(false);
+  if (open) {
+    showApps(false);
+    showFiles(false);
+  }
   winsEl.hidden = !open;
   btn.wins.setAttribute('aria-pressed', String(open));
   if (open && ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'windows' }));
@@ -910,7 +915,10 @@ function renderWins(list) {
 }
 // The apps installed on the machine, each opened on the owner's desktop.
 function showApps(open) {
-  if (open) showWins(false);
+  if (open) {
+    showWins(false);
+    showFiles(false);
+  }
   appsEl.hidden = !open;
   btn.apps.setAttribute('aria-pressed', String(open));
   if (open && ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'apps' }));
@@ -944,7 +952,108 @@ function renderApps(list) {
     appsEl.append(row);
   }
 }
-for (const el of [chooser, winsEl, appsEl]) el.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault());
+
+// Files: one directory on the machine, listed here. Sending never writes over a file
+// (the server picks another name), and getting one saves it on this device.
+function showFiles(open) {
+  if (open) {
+    showWins(false);
+    showApps(false);
+    listFiles();
+  }
+  filesEl.hidden = !open;
+  btn.files.setAttribute('aria-pressed', String(open));
+}
+btn.files.addEventListener('click', () => showFiles(filesEl.hidden));
+function fileSize(n) {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  for (; n >= 1024 && i < units.length - 1; i++) n /= 1024;
+  return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+async function listFiles() {
+  try {
+    const res = await fetch('files');
+    if (!res.ok) throw new Error((await res.text()).trim());
+    const { dir, files } = await res.json();
+    renderFiles(dir, files);
+  } catch (err) {
+    notice(`could not list the files: ${err.message}`);
+  }
+}
+function renderFiles(dir, list) {
+  filesEl.replaceChildren();
+  const top = document.createElement('div');
+  top.className = 'win';
+  const where = document.createElement('span');
+  where.textContent = where.title = dir;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = 'send files…';
+  b.addEventListener('click', () => pick.click());
+  top.append(where, b);
+  filesEl.append(top);
+  if (!list.length) {
+    const p = document.createElement('p');
+    p.textContent = 'No files. Send some, or drop them on the page.';
+    filesEl.append(p);
+  }
+  for (const f of list) {
+    const row = document.createElement('div');
+    row.className = 'win';
+    const name = document.createElement('span');
+    name.textContent = name.title = f.name;
+    const size = document.createElement('small');
+    size.textContent = fileSize(f.size);
+    const get = document.createElement('a');
+    get.href = `files/${encodeURIComponent(f.name)}`;
+    get.download = f.name;
+    get.textContent = 'get';
+    row.append(name, size, get);
+    filesEl.append(row);
+  }
+}
+// One at a time, by XMLHttpRequest, which says how far it has got.
+function sendFile(file) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', `files/${encodeURIComponent(file.name)}`);
+    x.upload.onprogress = (e) => e.lengthComputable && notice(`sending ${file.name}: ${Math.floor((100 * e.loaded) / e.total)}%`);
+    x.onload = () => (x.status === 201 ? resolve(JSON.parse(x.responseText).name) : reject(new Error(x.responseText.trim() || `error ${x.status}`)));
+    x.onerror = () => reject(new Error('the connection failed'));
+    x.send(file);
+  });
+}
+let sending = Promise.resolve();
+function sendFiles(files) {
+  const all = [...files];
+  sending = sending.then(async () => {
+    let done = '';
+    for (const f of all) {
+      try {
+        done = await sendFile(f);
+      } catch (err) {
+        notice(`could not send ${f.name}: ${err.message}`);
+        return;
+      }
+    }
+    if (done) notice(all.length > 1 ? `sent ${all.length} files` : `sent ${done}`);
+    if (!filesEl.hidden) listFiles();
+  });
+}
+pick.addEventListener('change', () => {
+  sendFiles(pick.files);
+  pick.value = '';
+});
+// Files dropped anywhere on the page are sent; without this the browser opens them.
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+window.addEventListener('dragover', (e) => hasFiles(e) && e.preventDefault());
+window.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  if (!btn.files.hidden) sendFiles(e.dataTransfer.files);
+});
+for (const el of [chooser, winsEl, appsEl, filesEl]) el.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault());
 
 // ---- Connection ---------------------------------------------------------------------
 
@@ -1133,6 +1242,8 @@ async function onSignal(id, data) {
     return;
   }
   if (m.type === 'answer') {
+    btn.files.hidden = !m.files;
+    if (!m.files) showFiles(false);
     codec = m.codec || '';
     W = m.width | 0;
     H = m.height | 0;

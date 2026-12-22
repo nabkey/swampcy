@@ -66,7 +66,9 @@ type Options struct {
 	OwnOutput      string
 	Seat           string
 	SingleSeatApps *regexp.Regexp
-	Log            *slog.Logger
+	// Files is the directory the page sends files to and gets them from; "" for none.
+	Files string
+	Log   *slog.Logger
 }
 
 // Server is the web viewer.
@@ -223,6 +225,11 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ws", s.signal)
 	mux.Handle("GET /", files)
+	if s.opt.Files != "" {
+		mux.HandleFunc("GET /files", s.listFiles)
+		mux.HandleFunc("GET /files/{name}", s.sendFile)
+		mux.HandleFunc("POST /files/{name}", s.takeFile)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
@@ -266,6 +273,8 @@ type message struct {
 	// pixel ratio), and given in the answer with the highest there could be.
 	Zoom    float64 `json:"zoom,omitempty"`
 	MaxZoom float64 `json:"maxZoom,omitempty"`
+	// Files, in the answer, says that the page can send and get files.
+	Files bool `json:"files,omitempty"`
 }
 
 // windowInfo is one window, for moving between the desktops.
@@ -316,7 +325,7 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer sess.end()
-	answer.Type = "answer"
+	answer.Type, answer.Files = "answer", s.opt.Files != ""
 	if err := send(answer); err != nil {
 		return
 	}
