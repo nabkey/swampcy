@@ -262,11 +262,14 @@ plans out. That keeps the planning testable with a seed and no clock.
   travelled on a minimum-jerk profile (slow, fast, slow) whose peak comes a little before
   halfway, with tremor added as noise that drifts and dies away at both ends. It takes
   `90 + 115·log2(distance/width + 1)` ms, Fitts's law with constants in the range measured
-  for a mouse, within 15% either way. Points go out about every 8 ms, a 125 Hz mouse.
+  for a mouse, within 15% either way. Points go out about every 8 ms, a 125 Hz mouse, each
+  timed from when the last was due and not from when it was sent: sleeping the full gap
+  after each send let the cost of sending add up, and Chrome saw a 111 Hz mouse.
 - **Missing.** On a path of 40 pixels or more, in a fifth to a half of them by length, the
   first movement ends a few percent past the target, or sometimes short of it, and a second
-  small one corrects after a pause. This is how aimed movements go: a fast one by eye, then
-  corrections.
+  small one corrects. This is how aimed movements go: a fast one by eye, then corrections.
+  The second begins when the first is 70 to 95% through and the two are added, so the
+  pointer slows and turns without stopping in between.
 - **Where a click lands** is within two pixels of where it was asked for, since the agent may
   be aiming at something small. On a widget whose bounds are known it is anywhere about the
   middle.

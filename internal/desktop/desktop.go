@@ -993,8 +993,9 @@ func (d *Desktop) glide(ctx context.Context, g Geometry, x, y int, width float64
 		d.Human.Nap(motionTick + d.Human.Hold()/4)
 		return d.moveTo(x, y)
 	}
+	var pace pacer
 	for _, s := range steps {
-		d.Human.Nap(s.Wait)
+		d.Human.Nap(pace.next(time.Now(), s.Wait))
 		if err := ctx.Err(); err != nil {
 			return err
 		}

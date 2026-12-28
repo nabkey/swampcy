@@ -93,6 +93,52 @@ func TestHumanPathMissesAndWavers(t *testing.T) {
 	}
 }
 
+// The correction of a miss begins before the first movement is over: the pointer
+// does not stand still between them.
+func TestHumanPathCorrectsWithoutStopping(t *testing.T) {
+	missed, stopped := 0, 0
+	for seed := uint64(1); seed <= 400; seed++ {
+		steps := NewHuman(seed).Path([2]int{200, 400}, [2]int{800, 400}, 20, humanScreen, false)
+		if past, _ := pastAndAside(steps); past < 8 {
+			continue
+		}
+		missed++
+		for _, s := range steps {
+			if s.X > 780 && s.X != 800 && s.Wait > 50*time.Millisecond {
+				stopped++
+				break
+			}
+		}
+	}
+	if missed < 50 {
+		t.Fatalf("only %d paths ran past the target", missed)
+	}
+	if stopped > missed/10 {
+		t.Errorf("%d of %d paths stopped before correcting", stopped, missed)
+	}
+}
+
+func TestPacerDoesNotDrift(t *testing.T) {
+	const ms = time.Millisecond
+	start := time.Unix(1000, 0)
+	now := start
+	var p pacer
+	for range 100 {
+		now = now.Add(p.next(now, 8*ms)) // the sleep
+		now = now.Add(ms)                // sending the point
+	}
+	if took := now.Sub(start); took != 801*ms {
+		t.Errorf("100 steps of 8ms that cost 1ms each took %s, want 801ms", took)
+	}
+	// Behind by a little, it catches up; after a stall, it does not rush.
+	if got := p.next(now.Add(10*ms), 8*ms); got != -3*ms {
+		t.Errorf("11ms late, the next pause = %s, want -3ms", got)
+	}
+	if got := p.next(now.Add(time.Second), 8*ms); got != 8*ms {
+		t.Errorf("after a stall, the next pause = %s, want 8ms", got)
+	}
+}
+
 // typed is what strokes leave in a text field.
 func typed(t *testing.T, strokes []Stroke) (text string, backspaces int) {
 	t.Helper()
