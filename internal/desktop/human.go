@@ -102,10 +102,10 @@ func (h *Human) Path(from, to [2]int, width float64, in Rect, careful bool) []St
 	if dist < 1 {
 		return nil
 	}
-	width = max(width, 4)
+	total := h.travel(dist, max(width, 4), careful)
 	if careful || dist <= 40 || h.rng.Float64() >= min(0.2+dist/1500, 0.55) {
-		sw := h.sweep(a, b, h.travel(dist, width, careful))
-		return h.points(from, to, in, sw.d, sw.at)
+		sw := h.sweep(a, b, total, h.between(0.4, 1))
+		return h.points(from, to, in, total, sw.at)
 	}
 	// The first movement is aimed by eye and lands near the target; a second,
 	// smaller one corrects it, and begins before the first is over, so the hand
@@ -117,31 +117,33 @@ func (h *Human) Path(from, to [2]int, width float64, in Rect, careful bool) []St
 	}
 	across := h.normal(0, 0.35*math.Abs(along))
 	miss := b.add(u.scale(along)).add(vec{-u.y, u.x}.scale(across))
-	first := h.sweep(a, miss, h.travel(dist, width*2, careful))
-	fix := h.sweep(miss, b, h.travel(b.sub(miss).length(), width, careful))
+	first := h.sweep(a, miss, time.Duration(h.between(0.45, 0.75)*float64(total)), h.between(0.5, 1.2))
 	begin := time.Duration(h.between(0.7, 0.95) * float64(first.d))
-	return h.points(from, to, in, max(first.d, begin+fix.d), func(t time.Duration) vec {
+	fix := h.sweep(miss, b, total-begin, h.between(0.5, 1.2))
+	return h.points(from, to, in, total, func(t time.Duration) vec {
 		return first.at(t).add(fix.at(t - begin).sub(miss))
 	})
 }
 
-// travel is how long a movement of dist to a target of width takes.
+// travel is how long a movement of dist to a target of width takes, any correction
+// included: Fitts's law with the constants and the spread of 2,350 recorded
+// movements of 100 pixels and more (docs/design.md).
 func (h *Human) travel(dist, width float64, careful bool) time.Duration {
-	t := 90 + 115*math.Log2(dist/width+1)
+	t := 309 + 112*math.Log2(dist/width+1)
 	if careful {
 		t *= 1.35
 	}
-	return h.ms(t, 0.15, 60, 2500)
+	return h.ms(t, 0.25, 150, 2500)
 }
 
 // sweep is one movement of the hand, along a bowed curve, lasting d.
 type sweep struct {
 	a, c1, c2, b vec
-	early        float64 // below 1, the peak speed comes before halfway
+	early        float64 // the peak speed comes before halfway, the more so the lower it is; at 0.33 or less it would start at a jump
 	d            time.Duration
 }
 
-func (h *Human) sweep(a, b vec, d time.Duration) sweep {
+func (h *Human) sweep(a, b vec, d time.Duration, early float64) sweep {
 	ab := b.sub(a)
 	perp := vec{-ab.y, ab.x}
 	bow := h.normal(0, 0.06)
@@ -150,7 +152,7 @@ func (h *Human) sweep(a, b vec, d time.Duration) sweep {
 		c1:    a.add(ab.scale(h.between(0.2, 0.4))).add(perp.scale(bow * h.between(0.6, 1.2))),
 		c2:    a.add(ab.scale(h.between(0.6, 0.8))).add(perp.scale(bow * h.between(0.3, 0.9))),
 		b:     b,
-		early: h.between(0.75, 1),
+		early: early,
 		d:     d,
 	}
 }

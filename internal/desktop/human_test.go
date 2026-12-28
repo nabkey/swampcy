@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,41 @@ func TestHumanPathCorrectsWithoutStopping(t *testing.T) {
 	}
 	if stopped > missed/10 {
 		t.Errorf("%d of %d paths stopped before correcting", stopped, missed)
+	}
+}
+
+// The times and the place of the peak speed stay near those of recorded movements,
+// whose medians are about 800 ms and 28% at this distance.
+func TestHumanPathIsPacedLikeAPersons(t *testing.T) {
+	var took, peak []float64
+	for seed := uint64(1); seed <= 1000; seed++ {
+		steps := NewHuman(seed).Path([2]int{100, 400}, [2]int{1000, 400}, 40, humanScreen, false)
+		var at, when time.Duration
+		x, y := 100, 400
+		var window [4]float64 // over 32 ms, or a report's jitter decides
+		best := 0.0
+		for i, s := range steps {
+			at += s.Wait
+			window[i%4] = math.Hypot(float64(s.X-x), float64(s.Y-y))
+			x, y = s.X, s.Y
+			if sum := window[0] + window[1] + window[2] + window[3]; sum > best {
+				best, when = sum, at
+			}
+		}
+		fastest := when - 2*motionTick
+		took = append(took, float64(at/time.Millisecond))
+		peak = append(peak, float64(fastest)/float64(at))
+	}
+	slices.Sort(took)
+	slices.Sort(peak)
+	if m := took[500]; m < 700 || m > 950 {
+		t.Errorf("the median path took %.0f ms, want about 800", m)
+	}
+	if m := peak[500]; m < 0.22 || m > 0.36 {
+		t.Errorf("the median peak speed came %.0f%% through, want about 28%%", 100*m)
+	}
+	if lo, hi := peak[100], peak[900]; hi-lo < 0.2 {
+		t.Errorf("peaks came %.0f%% to %.0f%% through, want them to vary more", 100*lo, 100*hi)
 	}
 }
 
