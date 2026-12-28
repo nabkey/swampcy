@@ -102,69 +102,85 @@ func (h *Human) Path(from, to [2]int, width float64, in Rect, careful bool) []St
 	if dist < 1 {
 		return nil
 	}
-	width = max(width, 4)
-	var steps []Step
-	var pause time.Duration
-	if !careful && dist > 40 && h.rng.Float64() < min(0.2+dist/1500, 0.55) {
-		// The first movement is aimed by eye and lands near the target; a second,
-		// smaller one corrects it.
-		u := b.sub(a).scale(1 / dist)
-		along := min(max(h.normal(0.07, 0.03)*dist, 3), 48)
-		if h.rng.Float64() < 0.25 {
-			along = -along // short of it, not past it
-		}
-		across := h.normal(0, 0.35*math.Abs(along))
-		miss := b.add(u.scale(along)).add(vec{-u.y, u.x}.scale(across))
-		steps = h.segment(steps, a, miss, in, h.travel(dist, width*2, careful), 0)
-		if n := len(steps); n > 0 {
-			a = vec{float64(steps[n-1].X), float64(steps[n-1].Y)}
-		}
-		pause = h.ms(95, 0.35, 40, 260)
+	total := h.travel(dist, max(width, 4), careful)
+	if careful || dist <= 40 || h.rng.Float64() >= min(0.2+dist/1500, 0.55) {
+		sw := h.sweep(a, b, total, h.between(0.4, 1))
+		return h.points(from, to, in, total, sw.at)
 	}
-	steps = h.segment(steps, a, b, in, h.travel(b.sub(a).length(), width, careful), pause)
-	// Whatever the wavering did, the path ends on the target.
-	if n := len(steps); n == 0 || steps[n-1].X != to[0] || steps[n-1].Y != to[1] {
-		steps = append(steps, Step{to[0], to[1], motionTick})
+	// The first movement is aimed by eye and lands near the target; a second,
+	// smaller one corrects it, and begins before the first is over, so the hand
+	// slows and turns but does not stop between them.
+	u := b.sub(a).scale(1 / dist)
+	along := min(max(h.normal(0.07, 0.03)*dist, 3), 48)
+	if h.rng.Float64() < 0.25 {
+		along = -along // short of it, not past it
 	}
-	return steps
+	across := h.normal(0, 0.35*math.Abs(along))
+	miss := b.add(u.scale(along)).add(vec{-u.y, u.x}.scale(across))
+	first := h.sweep(a, miss, time.Duration(h.between(0.45, 0.75)*float64(total)), h.between(0.5, 1.2))
+	begin := time.Duration(h.between(0.7, 0.95) * float64(first.d))
+	fix := h.sweep(miss, b, total-begin, h.between(0.5, 1.2))
+	return h.points(from, to, in, total, func(t time.Duration) vec {
+		return first.at(t).add(fix.at(t - begin).sub(miss))
+	})
 }
 
-// travel is how long a movement of dist to a target of width takes.
+// travel is how long a movement of dist to a target of width takes, any correction
+// included: Fitts's law with the constants and the spread of 2,350 recorded
+// movements of 100 pixels and more (docs/design.md).
 func (h *Human) travel(dist, width float64, careful bool) time.Duration {
-	t := 90 + 115*math.Log2(dist/width+1)
+	t := 309 + 112*math.Log2(dist/width+1)
 	if careful {
 		t *= 1.35
 	}
-	return h.ms(t, 0.15, 60, 2500)
+	return h.ms(t, 0.25, 150, 2500)
 }
 
-// segment appends one movement from a to b lasting about d: along a bowed curve,
-// fast in the middle and slow at the ends, the hand's tremor added to it.
-func (h *Human) segment(steps []Step, a, b vec, in Rect, d, wait time.Duration) []Step {
+// sweep is one movement of the hand, along a bowed curve, lasting d.
+type sweep struct {
+	a, c1, c2, b vec
+	early        float64 // the peak speed comes before halfway, the more so the lower it is; at 0.33 or less it would start at a jump
+	d            time.Duration
+}
+
+func (h *Human) sweep(a, b vec, d time.Duration, early float64) sweep {
 	ab := b.sub(a)
-	dist := ab.length()
-	if dist < 0.5 {
-		return steps
+	perp := vec{-ab.y, ab.x}
+	bow := h.normal(0, 0.06)
+	return sweep{
+		a:     a,
+		c1:    a.add(ab.scale(h.between(0.2, 0.4))).add(perp.scale(bow * h.between(0.6, 1.2))),
+		c2:    a.add(ab.scale(h.between(0.6, 0.8))).add(perp.scale(bow * h.between(0.3, 0.9))),
+		b:     b,
+		early: early,
+		d:     d,
 	}
-	perp := vec{-ab.y / dist, ab.x / dist}
-	bow := h.normal(0, 0.06) * dist
-	c1 := a.add(ab.scale(h.between(0.2, 0.4))).add(perp.scale(bow * h.between(0.6, 1.2)))
-	c2 := a.add(ab.scale(h.between(0.6, 0.8))).add(perp.scale(bow * h.between(0.3, 0.9)))
-	early := h.between(0.75, 1) // below 1, the peak speed comes before halfway
-	tremor := min(max(dist/200, 0.25), 1.2)
+}
+
+// at is where the movement is t after it began, fast in the middle and slow at
+// the ends: at a before it begins, and at b once it is over.
+func (m sweep) at(t time.Duration) vec {
+	s := math.Pow(min(max(float64(t)/float64(m.d), 0), 1), m.early)
+	s = s * s * s * (10 - 15*s + 6*s*s) // minimum jerk
+	r := 1 - s
+	return m.a.scale(r * r * r).add(m.c1.scale(3 * r * r * s)).add(m.c2.scale(3 * r * s * s)).add(m.b.scale(s * s * s))
+}
+
+// points reports a movement lasting d, which is at where(t) after t, as a mouse
+// would, with the hand's tremor added to it.
+func (h *Human) points(from, to [2]int, in Rect, d time.Duration, where func(time.Duration) vec) []Step {
+	var steps []Step
+	tremor := min(max(math.Hypot(float64(to[0]-from[0]), float64(to[1]-from[1]))/200, 0.25), 1.2)
 	n := max(int(d/motionTick), 2)
-	lastX, lastY := a.round(in)
+	lastX, lastY := from[0], from[1]
 	var shake vec
+	var wait time.Duration
 	for i := 1; i <= n; i++ {
 		t := float64(i) / float64(n)
-		s := math.Pow(t, early)
-		s = s * s * s * (10 - 15*s + 6*s*s) // minimum jerk
-		r := 1 - s
-		p := a.scale(r * r * r).add(c1.scale(3 * r * r * s)).add(c2.scale(3 * r * s * s)).add(b.scale(s * s * s))
 		// Wavering that drifts over a tenth of a second or two, as a hand's does,
 		// not from one report to the next, and dies away at both ends.
 		shake = shake.scale(0.95).add(vec{h.normal(0, 0.31*tremor), h.normal(0, 0.31*tremor)})
-		x, y := p.add(shake.scale(math.Sin(math.Pi * t))).round(in)
+		x, y := where(time.Duration(t * float64(d))).add(shake.scale(math.Sin(math.Pi * t))).round(in)
 		wait += time.Duration(h.between(0.8, 1.2) * float64(motionTick))
 		if x == lastX && y == lastY {
 			continue // a pointer that has not moved reports nothing
@@ -172,7 +188,29 @@ func (h *Human) segment(steps []Step, a, b vec, in Rect, d, wait time.Duration) 
 		steps = append(steps, Step{x, y, wait})
 		lastX, lastY, wait = x, y, 0
 	}
+	// Whatever the wavering did, the path ends on the target.
+	if lastX != to[0] || lastY != to[1] {
+		steps = append(steps, Step{to[0], to[1], motionTick})
+	}
 	return steps
+}
+
+// pacer keeps a path's steps to the times planned for them. Each step is due its
+// wait after the last one was due, not after it was sent, so what sending costs
+// and how late a sleep wakes do not add up over a path.
+type pacer struct{ due time.Time }
+
+// maxLate is how far behind a path may fall and still catch up. Past it (the
+// machine stalled) the rest is sent late, not all at once.
+const maxLate = 4 * motionTick
+
+// next is how long to pause at now before the step that waits wait.
+func (p *pacer) next(now time.Time, wait time.Duration) time.Duration {
+	if p.due.IsZero() || now.Sub(p.due) > maxLate {
+		p.due = now
+	}
+	p.due = p.due.Add(wait)
+	return p.due.Sub(now)
 }
 
 // Start is where the pointer is taken to be when nobody knows: somewhere in the

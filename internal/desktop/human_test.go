@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,87 @@ func TestHumanPathMissesAndWavers(t *testing.T) {
 	}
 	if bowed < 3*n/4 {
 		t.Errorf("only %d of %d paths left the straight line", bowed, n)
+	}
+}
+
+// The correction of a miss begins before the first movement is over: the pointer
+// does not stand still between them.
+func TestHumanPathCorrectsWithoutStopping(t *testing.T) {
+	missed, stopped := 0, 0
+	for seed := uint64(1); seed <= 400; seed++ {
+		steps := NewHuman(seed).Path([2]int{200, 400}, [2]int{800, 400}, 20, humanScreen, false)
+		if past, _ := pastAndAside(steps); past < 8 {
+			continue
+		}
+		missed++
+		for _, s := range steps {
+			if s.X > 780 && s.X != 800 && s.Wait > 50*time.Millisecond {
+				stopped++
+				break
+			}
+		}
+	}
+	if missed < 50 {
+		t.Fatalf("only %d paths ran past the target", missed)
+	}
+	if stopped > missed/10 {
+		t.Errorf("%d of %d paths stopped before correcting", stopped, missed)
+	}
+}
+
+// The times and the place of the peak speed stay near those of recorded movements,
+// whose medians are about 800 ms and 28% at this distance.
+func TestHumanPathIsPacedLikeAPersons(t *testing.T) {
+	var took, peak []float64
+	for seed := uint64(1); seed <= 1000; seed++ {
+		steps := NewHuman(seed).Path([2]int{100, 400}, [2]int{1000, 400}, 40, humanScreen, false)
+		var at, when time.Duration
+		x, y := 100, 400
+		var window [4]float64 // over 32 ms, or a report's jitter decides
+		best := 0.0
+		for i, s := range steps {
+			at += s.Wait
+			window[i%4] = math.Hypot(float64(s.X-x), float64(s.Y-y))
+			x, y = s.X, s.Y
+			if sum := window[0] + window[1] + window[2] + window[3]; sum > best {
+				best, when = sum, at
+			}
+		}
+		fastest := when - 2*motionTick
+		took = append(took, float64(at/time.Millisecond))
+		peak = append(peak, float64(fastest)/float64(at))
+	}
+	slices.Sort(took)
+	slices.Sort(peak)
+	if m := took[500]; m < 700 || m > 950 {
+		t.Errorf("the median path took %.0f ms, want about 800", m)
+	}
+	if m := peak[500]; m < 0.22 || m > 0.36 {
+		t.Errorf("the median peak speed came %.0f%% through, want about 28%%", 100*m)
+	}
+	if lo, hi := peak[100], peak[900]; hi-lo < 0.2 {
+		t.Errorf("peaks came %.0f%% to %.0f%% through, want them to vary more", 100*lo, 100*hi)
+	}
+}
+
+func TestPacerDoesNotDrift(t *testing.T) {
+	const ms = time.Millisecond
+	start := time.Unix(1000, 0)
+	now := start
+	var p pacer
+	for range 100 {
+		now = now.Add(p.next(now, 8*ms)) // the sleep
+		now = now.Add(ms)                // sending the point
+	}
+	if took := now.Sub(start); took != 801*ms {
+		t.Errorf("100 steps of 8ms that cost 1ms each took %s, want 801ms", took)
+	}
+	// Behind by a little, it catches up; after a stall, it does not rush.
+	if got := p.next(now.Add(10*ms), 8*ms); got != -3*ms {
+		t.Errorf("11ms late, the next pause = %s, want -3ms", got)
+	}
+	if got := p.next(now.Add(time.Second), 8*ms); got != 8*ms {
+		t.Errorf("after a stall, the next pause = %s, want 8ms", got)
 	}
 }
 

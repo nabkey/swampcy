@@ -259,14 +259,24 @@ list of keys with a pause before each and a hold. The tools and the virtual keyb
 plans out. That keeps the planning testable with a seed and no clock.
 
 - **The pointer's path** is a cubic Bézier bowed to one side by a few percent of its length,
-  travelled on a minimum-jerk profile (slow, fast, slow) whose peak comes a little before
-  halfway, with tremor added as noise that drifts and dies away at both ends. It takes
-  `90 + 115·log2(distance/width + 1)` ms, Fitts's law with constants in the range measured
-  for a mouse, within 15% either way. Points go out about every 8 ms, a 125 Hz mouse.
+  travelled on a minimum-jerk profile (slow, fast, slow) whose peak comes a third of the
+  way through its time, give or take, with tremor added as noise that drifts and dies away at both ends. It takes
+  `309 + 112·log2(distance/width + 1)` ms, Fitts's law, spread log-normally by a quarter. Points go out about every 8 ms, a 125 Hz mouse, each
+  timed from when the last was due and not from when it was sent: sleeping the full gap
+  after each send let the cost of sending add up, and Chrome saw a 111 Hz mouse.
 - **Missing.** On a path of 40 pixels or more, in a fifth to a half of them by length, the
   first movement ends a few percent past the target, or sometimes short of it, and a second
-  small one corrects after a pause. This is how aimed movements go: a fast one by eye, then
-  corrections.
+  small one corrects. This is how aimed movements go: a fast one by eye, then corrections.
+  The second begins when the first is 70 to 95% through and the two are added, so the
+  pointer slows and turns without stopping in between.
+- **Tuned against recordings.** The times and the place of the peak are fitted to the 2,350
+  mouse movements of 100 pixels and more that the `cursory` library publishes, giving
+  `Path` the same ends and a 40 pixel target (the recordings do not say how wide theirs
+  were). Medians, with the middle 80%: time 712 ms (491 to 1096) in the recordings and 724
+  (506 to 1053) here; peak speed 29% of the way through (12 to 49) and 30% (13 to 49). Only
+  those statistics are used: replayed recordings can be matched to their public source.
+  Still apart: people's paths are less straight (distance over length 0.93, 0.68 to 0.99;
+  here 0.99, 0.88 to 1.00) and their peaks sharper (5.2 times the mean speed; here 2.9).
 - **Where a click lands** is within two pixels of where it was asked for, since the agent may
   be aiming at something small. On a widget whose bounds are known it is anywhere about the
   middle.
