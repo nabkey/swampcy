@@ -325,7 +325,12 @@ no session of its own and serves nothing on the network.
   `click_element` MUST wait 300 ms before it returns, holding the input lock, so that the
   click has landed and the next action cannot fall inside GTK's activation.
 - `set_text` MUST use EditableText's `SetTextContents`; `get_text` MUST return at most 20,000
-  characters of Text and say how many more there were.
+  characters of Text and say how many more there were. When Text is missing, blank, or only
+  the placeholders of embedded elements (U+FFFC), it MUST return the whole name of an element
+  whose name is its text (a heading, link, button, cell, list or menu item, tab, label or
+  image), and MUST NOT return any other's, such as a field's label. An element with only
+  placeholders and no such name MUST be refused, saying that its text is in the elements
+  inside it.
 
 ### Replays
 

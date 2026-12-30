@@ -238,7 +238,7 @@ func (d *Desktop) Server(version string) *mcp.Server {
 		Description: "Replace the text of an editable widget (marked settable) by ref, without typing."},
 		d.setText)
 	add(d, s, &mcp.Tool{Name: "get_text", Annotations: ro,
-		Description: "Read the text of a widget by ref: a text field, a document, a terminal, a label."},
+		Description: "Read the text of a widget by ref: a text field, a paragraph, a terminal, a label. Gives in full what the outline cuts short with …, such as a long heading or link."},
 		d.getText)
 	add(d, s, &mcp.Tool{Name: "scroll_to",
 		Description: "Scroll a widget into view by ref (one find_elements found with all), and report where it now is."},

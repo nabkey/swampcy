@@ -89,6 +89,36 @@ func TestClip(t *testing.T) {
 	}
 }
 
+func TestTextOr(t *testing.T) {
+	const obj = "\uFFFC"
+	for _, tc := range []struct {
+		role, name, text string
+		has              bool
+		want             string
+		fails            bool
+	}{
+		{"heading", "ORDER PLACED today ORDER # 1", obj + obj, true, "ORDER PLACED today ORDER # 1", false},
+		{"link", "A long name", obj + " \n", true, "A long name", false},
+		{"button", "Save", "", false, "Save", false},
+		{"image", "A cat", "", true, "A cat", false},
+		{"heading", "Its label", "Its words", true, "Its words", false},
+		{"paragraph", "", "See " + obj + " for more", true, "See " + obj + " for more", false},
+		// A field's name is its label, not what is in it.
+		{"entry", "Email", "", true, "", false},
+		{"combo box", "Country", "", true, "", false},
+		{"entry", "Message", obj, true, "", true},
+		// A document's is its title.
+		{"document web", "Your Orders", obj + obj, true, "", true},
+		{"list item", "", obj, true, "", true},
+		{"slider", "Volume", "", false, "", true},
+	} {
+		got, err := textOr(tc.role, tc.name, tc.text, tc.has)
+		if got != tc.want || (err != nil) != tc.fails {
+			t.Errorf("textOr(%q, %q, %q, %v) = %q, %v; want %q, failing %v", tc.role, tc.name, tc.text, tc.has, got, err, tc.want, tc.fails)
+		}
+	}
+}
+
 func TestShownActions(t *testing.T) {
 	got := shownActions([]string{"clipboard.copy", "Click", "selection.select-all", "menu.popup", "win.close"})
 	if want := []string{"Click", "win.close"}; !reflect.DeepEqual(got, want) {
