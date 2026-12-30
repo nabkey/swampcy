@@ -1170,7 +1170,31 @@ func (a *A11y) SetText(ctx context.Context, ref, text string) error {
 // maxText bounds what get_text returns.
 const maxText = 20000
 
-// Text reads an element's text.
+// embedded is what AT-SPI puts in an element's text where another element stands.
+const embedded = "\uFFFC"
+
+// textOr is what to give as the text of an element whose own text is s (has is
+// whether it has any, even an empty one). A heading or link whose words are all in
+// the elements inside it has only their placeholders as text, and its words as its
+// name. The name is given only for roles whose name is their text: a field's is its
+// label, and an empty field must read as empty.
+func textOr(role, name, s string, has bool) (string, error) {
+	if strings.Trim(s, embedded+" \n\t\u00a0") != "" {
+		return s, nil
+	}
+	if name != "" && (namingRoles[role] || role == "label" || role == "static" || role == "image") {
+		return name, nil
+	}
+	if strings.Contains(s, embedded) {
+		return "", errors.New("its text is all in the elements inside it: read those, from accessibility_tree or find_elements")
+	}
+	if !has {
+		return "", errors.New("it has no text")
+	}
+	return s, nil
+}
+
+// Text reads an element's text, or its whole name when that is where its text is.
 func (a *A11y) Text(ctx context.Context, ref string) (string, error) {
 	t, err := a.lookup(ref)
 	if err != nil {
@@ -1180,16 +1204,30 @@ func (a *A11y) Text(ctx context.Context, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var count int32
-	if err := a.prop(ctx, conn, t.Elem, ifText, "CharacterCount", &count); err != nil {
-		return "", fmt.Errorf("%s has no text: %w", ref, err)
+	n, err := a.fetchLite(ctx, conn, t.Elem, false)
+	if err != nil {
+		return "", fmt.Errorf("%s is gone: %w", ref, err)
 	}
+	var count int32
 	var s string
-	if err := a.call(ctx, conn, t.Elem, ifText+".GetText", &s, int32(0), min(count, maxText)); err != nil {
+	noText := a.prop(ctx, conn, t.Elem, ifText, "CharacterCount", &count)
+	if noText == nil {
+		if err := a.call(ctx, conn, t.Elem, ifText+".GetText", &s, int32(0), min(count, maxText)); err != nil {
+			return "", fmt.Errorf("%s: %w", ref, err)
+		}
+	}
+	out, err := textOr(n.role, n.name, s, noText == nil)
+	if err != nil {
+		if noText != nil { // perhaps not that it has none, but that its app did not answer
+			return "", fmt.Errorf("%s: %w: %w", ref, err, noText)
+		}
 		return "", fmt.Errorf("%s: %w", ref, err)
 	}
-	if count > maxText {
-		s += fmt.Sprintf("\n… %d more characters", count-maxText)
+	if out == s && count > maxText {
+		return s + fmt.Sprintf("\n… %d more characters", count-maxText), nil
 	}
-	return s, nil
+	if r := []rune(out); len(r) > maxText {
+		return string(r[:maxText]) + fmt.Sprintf("\n… %d more characters", len(r)-maxText), nil
+	}
+	return out, nil
 }
